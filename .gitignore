@@ -1,25 +1,18 @@
-# Dependencies
 node_modules/
 
-# Environment / secrets
 .env
 .env.local
 .env.production
 
-# Local database and stored credentials/tokens
 data/
 *.db
 *.db-wal
 *.db-shm
 
-# Logs
 *.log
-npm-debug.log*
 
-# Windows
-Thumbs.db
-Desktop.ini
-
-# Editor
 .vscode/
 .idea/
+
+Thumbs.db
+Desktop.ini
