@@ -35,6 +35,7 @@ const {
     getAccountSlotByAccountId,
     createAccountSlot,
     connectAccountSlot,
+    relinkAccountSlot,
     updateAccountSlot,
     updateAccountSlotCredentials,
     deleteAccountSlot,
@@ -2881,24 +2882,17 @@ app.get(
             if (
                 oauthSession.slotId
             ) {
-                const existingSlot =
-                    getAccountSlotByAccountId(
-                        savedAccount.id
-                    );
-
-                if (
-                    existingSlot &&
-                    existingSlot.id !==
-                        oauthSession.slotId
-                ) {
-                    throw new Error(
-                        `This Kick account is already connected to "${existingSlot.label}".`
-                    );
-                }
-
-                connectAccountSlot(
+                const previousSlot = relinkAccountSlot(
                     oauthSession.slotId,
                     savedAccount.id
+                );
+
+                delete req.session.kickOAuth;
+
+                return res.redirect(
+                    previousSlot
+                        ? `/?connected=1&relinked=${encodeURIComponent(previousSlot.label)}`
+                        : "/?connected=1"
                 );
             }
 

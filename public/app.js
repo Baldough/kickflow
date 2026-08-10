@@ -853,7 +853,9 @@ function checkUrlMessage() {
         params.get("connected") === "1"
     ) {
         showMessage(
-            "Kick account connected successfully.",
+            params.get("relinked")
+                ? `Kick account reconnected successfully. It was moved from "${params.get("relinked")}".`
+                : "Kick account connected successfully.",
             "success"
         );
 

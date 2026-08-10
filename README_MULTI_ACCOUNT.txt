@@ -50,6 +50,13 @@ START/STOP controls remain removed from the interface.
   configurable 3-30 second gap inside the burst. The normal delay range still
   applies between burst cycles.
 
+OAUTH ACCOUNT RELINKING
+-----------------------
+If a Kick user is already connected to an older account slot, connecting that
+same Kick user from a new slot now moves the connection instead of failing.
+Streamer associations, active-sender settings, and distributed comment queues
+move to the new slot. The old slot remains available but becomes disconnected.
+
 SENDING MODEL
 -------------
 Selected accounts are used in round-robin order. One comment is sent after

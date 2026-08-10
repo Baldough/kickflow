@@ -1525,6 +1525,67 @@ function connectAccountSlot(
     );
 }
 
+function relinkAccountSlot(slotId, accountId) {
+    const targetSlotId = Number(slotId);
+    const targetAccountId = Number(accountId);
+
+    return db.transaction(() => {
+        const previousSlot = db.prepare(`
+            SELECT id, label
+            FROM account_slots
+            WHERE account_id = ? AND id <> ?
+        `).get(targetAccountId, targetSlotId);
+
+        if (previousSlot) {
+            const assignments = db.prepare(`
+                SELECT streamer_id, is_active_sender
+                FROM streamer_accounts
+                WHERE slot_id = ?
+            `).all(previousSlot.id);
+
+            for (const assignment of assignments) {
+                const targetAssignment = db.prepare(`
+                    SELECT id, is_active_sender
+                    FROM streamer_accounts
+                    WHERE streamer_id = ? AND slot_id = ?
+                `).get(assignment.streamer_id, targetSlotId);
+
+                if (targetAssignment) {
+                    db.prepare(`
+                        UPDATE streamer_accounts
+                        SET is_active_sender = ?
+                        WHERE id = ?
+                    `).run(
+                        assignment.is_active_sender || targetAssignment.is_active_sender ? 1 : 0,
+                        targetAssignment.id
+                    );
+                    db.prepare(`DELETE FROM streamer_accounts WHERE streamer_id = ? AND slot_id = ?`)
+                        .run(assignment.streamer_id, previousSlot.id);
+                }
+                else {
+                    db.prepare(`UPDATE streamer_accounts SET slot_id = ? WHERE streamer_id = ? AND slot_id = ?`)
+                        .run(targetSlotId, assignment.streamer_id, previousSlot.id);
+                }
+            }
+
+            db.prepare(`UPDATE streamer_comment_assignments SET slot_id = ? WHERE slot_id = ?`)
+                .run(targetSlotId, previousSlot.id);
+            db.prepare(`UPDATE streamers SET account_slot_id = ?, updated_at = ? WHERE account_slot_id = ?`)
+                .run(targetSlotId, Date.now(), previousSlot.id);
+            db.prepare(`UPDATE account_slots SET account_id = NULL, updated_at = ? WHERE id = ?`)
+                .run(Date.now(), previousSlot.id);
+        }
+
+        db.prepare(`
+            UPDATE account_slots
+            SET account_id = ?, updated_at = ?
+            WHERE id = ?
+        `).run(targetAccountId, Date.now(), targetSlotId);
+
+        return previousSlot || null;
+    })();
+}
+
 function updateAccountSlot(
     id,
     {
@@ -2241,6 +2302,7 @@ module.exports = {
     getAccountSlotByAccountId,
     createAccountSlot,
     connectAccountSlot,
+    relinkAccountSlot,
     updateAccountSlot,
     updateAccountSlotCredentials,
     deleteAccountSlot,
