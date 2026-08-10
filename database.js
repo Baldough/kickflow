@@ -1,0 +1,2189 @@
+const Database = require("better-sqlite3");
+const path = require("path");
+const fs = require("fs");
+
+const dataDirectory = path.join(__dirname, "data");
+
+if (!fs.existsSync(dataDirectory)) {
+    fs.mkdirSync(
+        dataDirectory,
+        {
+            recursive: true
+        }
+    );
+}
+
+const databasePath =
+    path.join(
+        dataDirectory,
+        "accounts.db"
+    );
+
+const db =
+    new Database(
+        databasePath
+    );
+
+db.pragma(
+    "journal_mode = WAL"
+);
+
+db.pragma(
+    "foreign_keys = ON"
+);
+
+db.exec(`
+    CREATE TABLE IF NOT EXISTS accounts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kick_user_id INTEGER NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        profile_picture TEXT,
+        access_token TEXT NOT NULL,
+        refresh_token TEXT,
+        token_type TEXT,
+        scope TEXT,
+        expires_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS presets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE,
+        channel TEXT NOT NULL DEFAULT '',
+        comments_json TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'random',
+        avoid_repeats INTEGER NOT NULL DEFAULT 1,
+        min_delay INTEGER NOT NULL DEFAULT 30,
+        max_delay INTEGER NOT NULL DEFAULT 90,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS comment_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER,
+        account_name TEXT NOT NULL,
+        account_label TEXT,
+        channel TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        min_delay INTEGER NOT NULL,
+        max_delay INTEGER NOT NULL,
+        comment_count INTEGER NOT NULL DEFAULT 0,
+        sent_count INTEGER NOT NULL DEFAULT 0,
+        error_count INTEGER NOT NULL DEFAULT 0,
+        started_at INTEGER NOT NULL,
+        ended_at INTEGER,
+        stop_reason TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS comment_messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id INTEGER NOT NULL,
+        account_id INTEGER,
+        account_name TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        message TEXT NOT NULL,
+        status TEXT NOT NULL,
+        error_text TEXT,
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY (run_id)
+            REFERENCES comment_runs(id)
+            ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS monitored_streamers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        slug TEXT NOT NULL UNIQUE,
+        account_id INTEGER NOT NULL UNIQUE,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        last_status TEXT NOT NULL DEFAULT 'unknown',
+        last_title TEXT,
+        last_viewer_count INTEGER,
+        last_checked_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS account_slots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        label TEXT NOT NULL UNIQUE,
+        account_id INTEGER UNIQUE,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        callback_name TEXT NOT NULL DEFAULT 'Default',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS streamers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        slug TEXT NOT NULL UNIQUE,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        last_status TEXT NOT NULL DEFAULT 'unknown',
+        last_title TEXT,
+        last_viewer_count INTEGER,
+        last_checked_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS streamer_accounts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        streamer_id INTEGER NOT NULL,
+        slot_id INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE(streamer_id, slot_id),
+        FOREIGN KEY (streamer_id)
+            REFERENCES streamers(id)
+            ON DELETE CASCADE,
+        FOREIGN KEY (slot_id)
+            REFERENCES account_slots(id)
+            ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS streamer_comments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        streamer_id INTEGER NOT NULL,
+        content TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY (streamer_id)
+            REFERENCES streamers(id)
+            ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS streamer_comment_assignments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        streamer_id INTEGER NOT NULL,
+        slot_id INTEGER NOT NULL,
+        comment_id INTEGER NOT NULL UNIQUE,
+        position INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY (streamer_id)
+            REFERENCES streamers(id)
+            ON DELETE CASCADE,
+        FOREIGN KEY (slot_id)
+            REFERENCES account_slots(id)
+            ON DELETE CASCADE,
+        FOREIGN KEY (comment_id)
+            REFERENCES streamer_comments(id)
+            ON DELETE CASCADE
+    );
+`);
+
+function hasColumn(
+    tableName,
+    columnName
+) {
+    const rows =
+        db.prepare(
+            `PRAGMA table_info(${tableName})`
+        ).all();
+
+    return rows.some(
+        row =>
+            row.name ===
+            columnName
+    );
+}
+
+if (
+    !hasColumn(
+        "accounts",
+        "custom_label"
+    )
+) {
+    db.exec(`
+        ALTER TABLE accounts
+        ADD COLUMN custom_label TEXT
+    `);
+}
+
+/*
+Older databases made slot_id globally unique, which limited an account
+to one streamer. Rebuild the junction table so only each streamer/account
+pair is unique and the same account can be assigned to many streamers.
+*/
+const streamerAccountsSchema =
+    db.prepare(`
+        SELECT sql
+        FROM sqlite_master
+        WHERE type = 'table' AND name = 'streamer_accounts'
+    `).get();
+
+if (
+    streamerAccountsSchema &&
+    /slot_id\s+INTEGER\s+NOT\s+NULL\s+UNIQUE/i.test(
+        streamerAccountsSchema.sql || ""
+    )
+) {
+    db.pragma("foreign_keys = OFF");
+
+    const migrateStreamerAccounts = db.transaction(() => {
+        db.exec(`
+            ALTER TABLE streamer_accounts
+            RENAME TO streamer_accounts_legacy;
+
+            CREATE TABLE streamer_accounts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                streamer_id INTEGER NOT NULL,
+                slot_id INTEGER NOT NULL,
+                created_at INTEGER NOT NULL,
+                UNIQUE(streamer_id, slot_id),
+                FOREIGN KEY (streamer_id)
+                    REFERENCES streamers(id)
+                    ON DELETE CASCADE,
+                FOREIGN KEY (slot_id)
+                    REFERENCES account_slots(id)
+                    ON DELETE CASCADE
+            );
+
+            INSERT OR IGNORE INTO streamer_accounts (
+                id,
+                streamer_id,
+                slot_id,
+                created_at
+            )
+            SELECT
+                id,
+                streamer_id,
+                slot_id,
+                created_at
+            FROM streamer_accounts_legacy;
+
+            DROP TABLE streamer_accounts_legacy;
+        `);
+    });
+
+    migrateStreamerAccounts();
+    db.pragma("foreign_keys = ON");
+}
+
+if (
+    !hasColumn(
+        "presets",
+        "account_id"
+    )
+) {
+    db.exec(`
+        ALTER TABLE presets
+        ADD COLUMN account_id INTEGER
+    `);
+}
+
+if (!hasColumn("streamers", "account_slot_id")) {
+    db.exec(`ALTER TABLE streamers ADD COLUMN account_slot_id INTEGER`);
+}
+
+if (!hasColumn("streamer_accounts", "is_active_sender")) {
+    db.exec(`ALTER TABLE streamer_accounts ADD COLUMN is_active_sender INTEGER NOT NULL DEFAULT 0`);
+    db.exec(`
+        UPDATE streamer_accounts
+        SET is_active_sender = 1
+        WHERE slot_id = (
+            SELECT account_slot_id
+            FROM streamers
+            WHERE streamers.id = streamer_accounts.streamer_id
+        )
+    `);
+}
+
+if (!hasColumn("streamers", "preset_id")) {
+    db.exec(`ALTER TABLE streamers ADD COLUMN preset_id INTEGER`);
+}
+
+if (!hasColumn("streamers", "auto_comment_enabled")) {
+    db.exec(`ALTER TABLE streamers ADD COLUMN auto_comment_enabled INTEGER NOT NULL DEFAULT 0`);
+}
+
+if (!hasColumn("streamers", "offline_buffer_seconds")) {
+    db.exec(`ALTER TABLE streamers ADD COLUMN offline_buffer_seconds INTEGER NOT NULL DEFAULT 180`);
+}
+
+
+if (
+    !hasColumn(
+        "account_slots",
+        "client_id_encrypted"
+    )
+) {
+    db.exec(`
+        ALTER TABLE account_slots
+        ADD COLUMN client_id_encrypted TEXT
+    `);
+}
+
+if (
+    !hasColumn(
+        "account_slots",
+        "client_secret_encrypted"
+    )
+) {
+    db.exec(`
+        ALTER TABLE account_slots
+        ADD COLUMN client_secret_encrypted TEXT
+    `);
+}
+
+if (
+    !hasColumn(
+        "account_slots",
+        "redirect_uri"
+    )
+) {
+    db.exec(`
+        ALTER TABLE account_slots
+        ADD COLUMN redirect_uri TEXT
+    `);
+}
+
+if (
+    !hasColumn(
+        "account_slots",
+        "credential_updated_at"
+    )
+) {
+    db.exec(`
+        ALTER TABLE account_slots
+        ADD COLUMN credential_updated_at INTEGER
+    `);
+}
+
+db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_comment_runs_started
+    ON comment_runs(started_at DESC);
+
+    CREATE INDEX IF NOT EXISTS idx_comment_messages_run
+    ON comment_messages(run_id, created_at ASC);
+`);
+
+
+db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_account_slots_account
+    ON account_slots(account_id);
+
+    CREATE INDEX IF NOT EXISTS idx_streamer_accounts_streamer
+    ON streamer_accounts(streamer_id);
+
+    CREATE INDEX IF NOT EXISTS idx_streamer_comments_streamer
+    ON streamer_comments(streamer_id);
+
+    CREATE INDEX IF NOT EXISTS idx_streamer_assignments_streamer
+    ON streamer_comment_assignments(streamer_id);
+`);
+
+/*
+Backfill the new account-slot model from already connected
+Kick accounts so Step 9 works with the user's existing database.
+*/
+const existingAccountsForSlots =
+    db.prepare(`
+        SELECT
+            id,
+            name,
+            custom_label
+        FROM accounts
+        ORDER BY id ASC
+    `).all();
+
+const insertSlotBackfill =
+    db.prepare(`
+        INSERT OR IGNORE INTO account_slots (
+            label,
+            account_id,
+            enabled,
+            callback_name,
+            created_at,
+            updated_at
+        )
+        VALUES (?, ?, 1, 'Default', ?, ?)
+    `);
+
+for (
+    const account
+    of existingAccountsForSlots
+) {
+    const existingSlot =
+        db.prepare(`
+            SELECT id
+            FROM account_slots
+            WHERE account_id = ?
+        `).get(account.id);
+
+    if (existingSlot) {
+        continue;
+    }
+
+    const baseLabel =
+        String(
+            account.custom_label ||
+            account.name ||
+            `Account ${account.id}`
+        ).trim();
+
+    let label =
+        baseLabel;
+
+    let suffix =
+        2;
+
+    while (
+        db.prepare(`
+            SELECT id
+            FROM account_slots
+            WHERE label = ?
+        `).get(label)
+    ) {
+        label =
+            `${baseLabel} ${suffix}`;
+
+        suffix += 1;
+    }
+
+    const now =
+        Date.now();
+
+    insertSlotBackfill.run(
+        label,
+        account.id,
+        now,
+        now
+    );
+}
+
+/*
+Backfill old Step 8 monitors into the new Streamers model.
+*/
+const oldMonitors =
+    db.prepare(`
+        SELECT *
+        FROM monitored_streamers
+        ORDER BY id ASC
+    `).all();
+
+for (
+    const monitor
+    of oldMonitors
+) {
+    const now =
+        Date.now();
+
+    db.prepare(`
+        INSERT OR IGNORE INTO streamers (
+            slug,
+            enabled,
+            last_status,
+            last_title,
+            last_viewer_count,
+            last_checked_at,
+            created_at,
+            updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+        monitor.slug,
+        monitor.enabled,
+        monitor.last_status,
+        monitor.last_title,
+        monitor.last_viewer_count,
+        monitor.last_checked_at,
+        monitor.created_at ||
+            now,
+        now
+    );
+
+    const streamer =
+        db.prepare(`
+            SELECT id
+            FROM streamers
+            WHERE slug = ?
+        `).get(
+            monitor.slug
+        );
+
+    const slot =
+        db.prepare(`
+            SELECT id
+            FROM account_slots
+            WHERE account_id = ?
+        `).get(
+            monitor.account_id
+        );
+
+    if (
+        streamer &&
+        slot
+    ) {
+        db.prepare(`
+            INSERT OR IGNORE INTO streamer_accounts (
+                streamer_id,
+                slot_id,
+                created_at
+            )
+            VALUES (?, ?, ?)
+        `).run(
+            streamer.id,
+            slot.id,
+            now
+        );
+    }
+}
+
+
+
+/*
+=====================================
+ACCOUNTS
+=====================================
+*/
+
+function saveAccount(
+    account
+) {
+    const now =
+        Date.now();
+
+    db.prepare(`
+        INSERT INTO accounts (
+            kick_user_id,
+            name,
+            profile_picture,
+            access_token,
+            refresh_token,
+            token_type,
+            scope,
+            expires_at,
+            created_at,
+            updated_at
+        )
+        VALUES (
+            @kick_user_id,
+            @name,
+            @profile_picture,
+            @access_token,
+            @refresh_token,
+            @token_type,
+            @scope,
+            @expires_at,
+            @created_at,
+            @updated_at
+        )
+        ON CONFLICT(kick_user_id)
+        DO UPDATE SET
+            name = excluded.name,
+            profile_picture = excluded.profile_picture,
+            access_token = excluded.access_token,
+            refresh_token = excluded.refresh_token,
+            token_type = excluded.token_type,
+            scope = excluded.scope,
+            expires_at = excluded.expires_at,
+            updated_at = excluded.updated_at
+    `).run({
+        kick_user_id:
+            account.kick_user_id,
+
+        name:
+            account.name,
+
+        profile_picture:
+            account.profile_picture ||
+            null,
+
+        access_token:
+            account.access_token,
+
+        refresh_token:
+            account.refresh_token ||
+            null,
+
+        token_type:
+            account.token_type ||
+            "Bearer",
+
+        scope:
+            account.scope ||
+            "",
+
+        expires_at:
+            account.expires_at ||
+            null,
+
+        created_at:
+            now,
+
+        updated_at:
+            now
+    });
+}
+
+function getAccounts() {
+    return db.prepare(`
+        SELECT
+            id,
+            kick_user_id,
+            name,
+            custom_label,
+            profile_picture,
+            scope,
+            expires_at,
+            created_at,
+            updated_at
+        FROM accounts
+        ORDER BY id ASC
+    `).all();
+}
+
+function getAccountById(
+    id
+) {
+    return db.prepare(`
+        SELECT *
+        FROM accounts
+        WHERE id = ?
+    `).get(id);
+}
+
+function updateAccountLabel(
+    id,
+    customLabel
+) {
+    return db.prepare(`
+        UPDATE accounts
+        SET
+            custom_label = ?,
+            updated_at = ?
+        WHERE id = ?
+    `).run(
+        customLabel || null,
+        Date.now(),
+        id
+    );
+}
+
+function deleteAccount(
+    id
+) {
+    return db.prepare(`
+        DELETE FROM accounts
+        WHERE id = ?
+    `).run(id);
+}
+
+function updateAccountTokens(
+    id,
+    token
+) {
+    const current =
+        getAccountById(id);
+
+    if (!current) {
+        return false;
+    }
+
+    const expiresIn =
+        Number(
+            token.expires_in ||
+            0
+        );
+
+    const expiresAt =
+        expiresIn > 0
+            ? Date.now() +
+              expiresIn * 1000
+            : current.expires_at;
+
+    db.prepare(`
+        UPDATE accounts
+        SET
+            access_token = ?,
+            refresh_token = ?,
+            token_type = ?,
+            scope = ?,
+            expires_at = ?,
+            updated_at = ?
+        WHERE id = ?
+    `).run(
+        token.access_token,
+
+        token.refresh_token ||
+            current.refresh_token,
+
+        token.token_type ||
+            current.token_type ||
+            "Bearer",
+
+        token.scope ||
+            current.scope ||
+            "",
+
+        expiresAt ||
+            null,
+
+        Date.now(),
+
+        id
+    );
+
+    return true;
+}
+
+
+/*
+=====================================
+PRESETS
+=====================================
+*/
+
+function mapPreset(
+    row
+) {
+    if (!row) {
+        return null;
+    }
+
+    let comments = [];
+
+    try {
+        comments =
+            JSON.parse(
+                row.comments_json ||
+                "[]"
+            );
+    }
+    catch {
+        comments = [];
+    }
+
+    return {
+        ...row,
+
+        comments,
+
+        avoid_repeats:
+            Boolean(
+                row.avoid_repeats
+            )
+    };
+}
+
+function getPresets() {
+    return db.prepare(`
+        SELECT
+            p.id,
+            p.name,
+            p.account_id,
+            p.channel,
+            p.comments_json,
+            p.mode,
+            p.avoid_repeats,
+            p.min_delay,
+            p.max_delay,
+            p.created_at,
+            p.updated_at,
+            a.name AS account_name,
+            a.custom_label AS account_label
+        FROM presets p
+        LEFT JOIN accounts a
+            ON a.id = p.account_id
+        ORDER BY
+            p.updated_at DESC,
+            p.id DESC
+    `)
+    .all()
+    .map(
+        mapPreset
+    );
+}
+
+function getPresetById(
+    id
+) {
+    return mapPreset(
+        db.prepare(`
+            SELECT
+                p.*,
+                a.name AS account_name,
+                a.custom_label AS account_label
+            FROM presets p
+            LEFT JOIN accounts a
+                ON a.id = p.account_id
+            WHERE p.id = ?
+        `).get(id)
+    );
+}
+
+function savePreset(
+    preset
+) {
+    const now =
+        Date.now();
+
+    db.prepare(`
+        INSERT INTO presets (
+            name,
+            account_id,
+            channel,
+            comments_json,
+            mode,
+            avoid_repeats,
+            min_delay,
+            max_delay,
+            created_at,
+            updated_at
+        )
+        VALUES (
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        )
+        ON CONFLICT(name)
+        DO UPDATE SET
+            account_id = excluded.account_id,
+            channel = excluded.channel,
+            comments_json = excluded.comments_json,
+            mode = excluded.mode,
+            avoid_repeats = excluded.avoid_repeats,
+            min_delay = excluded.min_delay,
+            max_delay = excluded.max_delay,
+            updated_at = excluded.updated_at
+    `).run(
+        preset.name,
+
+        preset.account_id ||
+            null,
+
+        preset.channel ||
+            "",
+
+        JSON.stringify(
+            preset.comments ||
+            []
+        ),
+
+        preset.mode ||
+            "random",
+
+        preset.avoid_repeats
+            ? 1
+            : 0,
+
+        preset.min_delay,
+
+        preset.max_delay,
+
+        now,
+
+        now
+    );
+
+    return db.prepare(`
+        SELECT id
+        FROM presets
+        WHERE name = ?
+    `).get(
+        preset.name
+    );
+}
+
+function deletePreset(
+    id
+) {
+    return db.prepare(`
+        DELETE FROM presets
+        WHERE id = ?
+    `).run(id);
+}
+
+
+/*
+=====================================
+RUN HISTORY
+=====================================
+*/
+
+function createRun({
+    accountId,
+    accountName,
+    accountLabel,
+    channel,
+    mode,
+    minDelay,
+    maxDelay,
+    commentCount
+}) {
+    const result =
+        db.prepare(`
+            INSERT INTO comment_runs (
+                account_id,
+                account_name,
+                account_label,
+                channel,
+                mode,
+                min_delay,
+                max_delay,
+                comment_count,
+                sent_count,
+                error_count,
+                started_at
+            )
+            VALUES (
+                ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?
+            )
+        `).run(
+            accountId ||
+                null,
+
+            accountName,
+
+            accountLabel ||
+                null,
+
+            channel,
+
+            mode,
+
+            minDelay,
+
+            maxDelay,
+
+            commentCount,
+
+            Date.now()
+        );
+
+    return Number(
+        result.lastInsertRowid
+    );
+}
+
+function updateRunCounts(
+    runId,
+    sentCount,
+    errorCount
+) {
+    return db.prepare(`
+        UPDATE comment_runs
+        SET
+            sent_count = ?,
+            error_count = ?
+        WHERE id = ?
+    `).run(
+        sentCount,
+        errorCount,
+        runId
+    );
+}
+
+function finishRun(
+    runId,
+    sentCount,
+    errorCount,
+    stopReason
+) {
+    if (!runId) {
+        return;
+    }
+
+    return db.prepare(`
+        UPDATE comment_runs
+        SET
+            sent_count = ?,
+            error_count = ?,
+            ended_at = ?,
+            stop_reason = ?
+        WHERE id = ?
+    `).run(
+        sentCount,
+        errorCount,
+        Date.now(),
+        stopReason ||
+            null,
+        runId
+    );
+}
+
+function addRunMessage({
+    runId,
+    accountId,
+    accountName,
+    channel,
+    message,
+    status,
+    errorText
+}) {
+    return db.prepare(`
+        INSERT INTO comment_messages (
+            run_id,
+            account_id,
+            account_name,
+            channel,
+            message,
+            status,
+            error_text,
+            created_at
+        )
+        VALUES (
+            ?, ?, ?, ?, ?, ?, ?, ?
+        )
+    `).run(
+        runId,
+        accountId ||
+            null,
+        accountName,
+        channel,
+        message,
+        status,
+        errorText ||
+            null,
+        Date.now()
+    );
+}
+
+function getRunHistory(
+    limit = 50
+) {
+    const safeLimit =
+        Math.max(
+            1,
+            Math.min(
+                200,
+                Number(limit) ||
+                50
+            )
+        );
+
+    return db.prepare(`
+        SELECT *
+        FROM comment_runs
+        ORDER BY
+            started_at DESC,
+            id DESC
+        LIMIT ?
+    `).all(
+        safeLimit
+    );
+}
+
+function getRunMessages(
+    runId
+) {
+    return db.prepare(`
+        SELECT *
+        FROM comment_messages
+        WHERE run_id = ?
+        ORDER BY
+            created_at ASC,
+            id ASC
+    `).all(
+        runId
+    );
+}
+
+function clearRunHistory() {
+    const transaction =
+        db.transaction(
+            () => {
+                db.prepare(`
+                    DELETE FROM comment_messages
+                `).run();
+
+                db.prepare(`
+                    DELETE FROM comment_runs
+                `).run();
+            }
+        );
+
+    transaction();
+
+    return true;
+}
+
+
+
+/*
+=====================================
+MONITORED STREAMERS
+=====================================
+*/
+
+function getMonitors() {
+    return db.prepare(`
+        SELECT
+            m.id,
+            m.slug,
+            m.account_id,
+            m.enabled,
+            m.last_status,
+            m.last_title,
+            m.last_viewer_count,
+            m.last_checked_at,
+            m.created_at,
+            m.updated_at,
+            a.name AS account_name,
+            a.custom_label AS account_label,
+            a.profile_picture AS account_profile_picture
+        FROM monitored_streamers m
+        INNER JOIN accounts a
+            ON a.id = m.account_id
+        ORDER BY
+            m.id ASC
+    `).all().map(
+        row => ({
+            ...row,
+            enabled:
+                Boolean(
+                    row.enabled
+                )
+        })
+    );
+}
+
+function getMonitorById(
+    id
+) {
+    const row =
+        db.prepare(`
+            SELECT
+                m.*,
+                a.name AS account_name,
+                a.custom_label AS account_label,
+                a.profile_picture AS account_profile_picture
+            FROM monitored_streamers m
+            INNER JOIN accounts a
+                ON a.id = m.account_id
+            WHERE m.id = ?
+        `).get(id);
+
+    if (!row) {
+        return null;
+    }
+
+    return {
+        ...row,
+        enabled:
+            Boolean(
+                row.enabled
+            )
+    };
+}
+
+function saveMonitor({
+    slug,
+    accountId
+}) {
+    const now =
+        Date.now();
+
+    const result =
+        db.prepare(`
+            INSERT INTO monitored_streamers (
+                slug,
+                account_id,
+                enabled,
+                last_status,
+                created_at,
+                updated_at
+            )
+            VALUES (
+                ?, ?, 1, 'unknown', ?, ?
+            )
+        `).run(
+            slug,
+            accountId,
+            now,
+            now
+        );
+
+    return Number(
+        result.lastInsertRowid
+    );
+}
+
+function updateMonitor(
+    id,
+    {
+        slug,
+        accountId,
+        enabled
+    }
+) {
+    return db.prepare(`
+        UPDATE monitored_streamers
+        SET
+            slug = ?,
+            account_id = ?,
+            enabled = ?,
+            updated_at = ?
+        WHERE id = ?
+    `).run(
+        slug,
+        accountId,
+        enabled
+            ? 1
+            : 0,
+        Date.now(),
+        id
+    );
+}
+
+function updateMonitorStatus(
+    id,
+    {
+        status,
+        title,
+        viewerCount
+    }
+) {
+    return db.prepare(`
+        UPDATE monitored_streamers
+        SET
+            last_status = ?,
+            last_title = ?,
+            last_viewer_count = ?,
+            last_checked_at = ?,
+            updated_at = ?
+        WHERE id = ?
+    `).run(
+        status ||
+            "unknown",
+
+        title ||
+            null,
+
+        Number.isFinite(
+            Number(
+                viewerCount
+            )
+        )
+            ? Number(
+                viewerCount
+            )
+            : null,
+
+        Date.now(),
+
+        Date.now(),
+
+        id
+    );
+}
+
+function deleteMonitor(
+    id
+) {
+    return db.prepare(`
+        DELETE FROM monitored_streamers
+        WHERE id = ?
+    `).run(id);
+}
+
+
+/*
+=====================================
+ACCOUNT SLOTS / READINESS
+=====================================
+*/
+
+function getAccountSlots() {
+    return db.prepare(`
+        SELECT
+            s.id,
+            s.label,
+            s.account_id,
+            s.enabled,
+            s.callback_name,
+            s.client_id_encrypted,
+            s.client_secret_encrypted,
+            s.redirect_uri,
+            s.credential_updated_at,
+            s.created_at,
+            s.updated_at,
+
+            a.kick_user_id,
+            a.name AS kick_name,
+            a.custom_label AS legacy_label,
+            a.profile_picture,
+            a.scope,
+            a.expires_at,
+
+            COALESCE(
+                (
+                    SELECT COUNT(*)
+                    FROM comment_messages cm
+                    WHERE
+                        cm.account_id = a.id
+                        AND cm.status = 'sent'
+                ),
+                0
+            ) AS sent_count
+
+        FROM account_slots s
+
+        LEFT JOIN accounts a
+            ON a.id = s.account_id
+
+        ORDER BY
+            s.created_at DESC,
+            s.id DESC
+    `)
+    .all()
+    .map(
+        row => ({
+            ...row,
+
+            enabled:
+                Boolean(
+                    row.enabled
+                ),
+
+            connected:
+                Boolean(
+                    row.account_id &&
+                    row.kick_user_id
+                )
+        })
+    );
+}
+
+function getAccountSlotById(
+    id
+) {
+    const row =
+        db.prepare(`
+            SELECT
+                s.*,
+                a.kick_user_id,
+                a.name AS kick_name,
+                a.profile_picture,
+                a.scope,
+                a.expires_at
+            FROM account_slots s
+            LEFT JOIN accounts a
+                ON a.id = s.account_id
+            WHERE s.id = ?
+        `).get(id);
+
+    if (!row) {
+        return null;
+    }
+
+    return {
+        ...row,
+
+        enabled:
+            Boolean(
+                row.enabled
+            ),
+
+        connected:
+            Boolean(
+                row.account_id &&
+                row.kick_user_id
+            )
+    };
+}
+
+function getAccountSlotByAccountId(
+    accountId
+) {
+    const row =
+        db.prepare(`
+            SELECT *
+            FROM account_slots
+            WHERE account_id = ?
+        `).get(accountId);
+
+    return row ||
+        null;
+}
+
+function createAccountSlot({
+    label,
+    clientIdEncrypted,
+    clientSecretEncrypted,
+    redirectUri
+}) {
+    const now =
+        Date.now();
+
+    const result =
+        db.prepare(`
+            INSERT INTO account_slots (
+                label,
+                account_id,
+                enabled,
+                callback_name,
+                client_id_encrypted,
+                client_secret_encrypted,
+                redirect_uri,
+                credential_updated_at,
+                created_at,
+                updated_at
+            )
+            VALUES (
+                ?, NULL, 1, 'Default',
+                ?, ?, ?, ?, ?, ?
+            )
+        `).run(
+            label,
+            clientIdEncrypted,
+            clientSecretEncrypted,
+            redirectUri,
+            now,
+            now,
+            now
+        );
+
+    return Number(
+        result.lastInsertRowid
+    );
+}
+
+function connectAccountSlot(
+    slotId,
+    accountId
+) {
+    return db.prepare(`
+        UPDATE account_slots
+        SET
+            account_id = ?,
+            updated_at = ?
+        WHERE id = ?
+    `).run(
+        accountId,
+        Date.now(),
+        slotId
+    );
+}
+
+function updateAccountSlot(
+    id,
+    {
+        label,
+        enabled
+    }
+) {
+    return db.prepare(`
+        UPDATE account_slots
+        SET
+            label = ?,
+            enabled = ?,
+            updated_at = ?
+        WHERE id = ?
+    `).run(
+        label,
+        enabled
+            ? 1
+            : 0,
+        Date.now(),
+        id
+    );
+}
+
+function updateAccountSlotCredentials(
+    id,
+    {
+        clientIdEncrypted,
+        clientSecretEncrypted,
+        redirectUri
+    }
+) {
+    const current =
+        getAccountSlotById(
+            id
+        );
+
+    if (!current) {
+        return false;
+    }
+
+    return db.prepare(`
+        UPDATE account_slots
+        SET
+            client_id_encrypted = ?,
+            client_secret_encrypted = ?,
+            redirect_uri = ?,
+            credential_updated_at = ?,
+            updated_at = ?
+        WHERE id = ?
+    `).run(
+        clientIdEncrypted !== undefined
+            ? clientIdEncrypted
+            : current.client_id_encrypted,
+
+        clientSecretEncrypted !== undefined
+            ? clientSecretEncrypted
+            : current.client_secret_encrypted,
+
+        redirectUri !== undefined
+            ? redirectUri
+            : current.redirect_uri,
+
+        Date.now(),
+        Date.now(),
+        id
+    );
+}
+
+function deleteAccountSlot(
+    id
+) {
+    return db.prepare(`
+        DELETE FROM account_slots
+        WHERE id = ?
+    `).run(id);
+}
+
+function getConnectedAccountSlots() {
+    return getAccountSlots()
+        .filter(
+            slot =>
+                slot.connected &&
+                slot.enabled
+        );
+}
+
+function getAccountByKickUserId(
+    kickUserId
+) {
+    return db.prepare(`
+        SELECT *
+        FROM accounts
+        WHERE kick_user_id = ?
+    `).get(kickUserId);
+}
+
+
+/*
+=====================================
+STREAMERS + COMMENT DISTRIBUTION
+=====================================
+*/
+
+function getStreamerAssignedSlots(
+    streamerId
+) {
+    return db.prepare(`
+        SELECT
+            s.id AS slot_id,
+            s.label,
+            s.account_id,
+            s.enabled,
+            CAST(sa.is_active_sender AS INTEGER) AS is_active_sender,
+            a.name AS kick_name,
+            a.kick_user_id,
+            a.profile_picture,
+
+            COALESCE(
+                (
+                    SELECT COUNT(*)
+                    FROM streamer_comment_assignments sca
+                    WHERE
+                        sca.streamer_id = ?
+                        AND sca.slot_id = s.id
+                ),
+                0
+            ) AS assigned_comment_count
+
+        FROM streamer_accounts sa
+
+        INNER JOIN account_slots s
+            ON s.id = sa.slot_id
+
+        LEFT JOIN accounts a
+            ON a.id = s.account_id
+
+        WHERE
+            sa.streamer_id = ?
+
+        ORDER BY
+            s.label COLLATE NOCASE ASC,
+            s.id ASC
+    `).all(
+        streamerId,
+        streamerId
+    );
+}
+
+function getStreamers() {
+    const rows =
+        db.prepare(`
+            SELECT
+                st.*,
+
+                COALESCE(
+                    (
+                        SELECT COUNT(*)
+                        FROM streamer_accounts sa
+                        WHERE
+                            sa.streamer_id = st.id
+                    ),
+                    0
+                ) AS assigned_account_count,
+
+                COALESCE(
+                    (
+                        SELECT COUNT(*)
+                        FROM streamer_comments sc
+                        WHERE
+                            sc.streamer_id = st.id
+                    ),
+                    0
+                ) AS comment_count,
+
+                COALESCE(
+                    (
+                        SELECT COUNT(*)
+                        FROM streamer_comment_assignments sca
+                        WHERE
+                            sca.streamer_id = st.id
+                    ),
+                    0
+                ) AS distributed_comment_count
+
+            FROM streamers st
+
+            ORDER BY
+                st.created_at DESC,
+                st.id DESC
+        `).all();
+
+    return rows.map(
+        row => ({
+            ...row,
+
+            enabled:
+                Boolean(
+                    row.enabled
+                ),
+
+            assigned_accounts:
+                getStreamerAssignedSlots(
+                    row.id
+                )
+        })
+    );
+}
+
+function getStreamerById(
+    id
+) {
+    const row =
+        db.prepare(`
+            SELECT *
+            FROM streamers
+            WHERE id = ?
+        `).get(id);
+
+    if (!row) {
+        return null;
+    }
+
+    return {
+        ...row,
+
+        enabled:
+            Boolean(
+                row.enabled
+            ),
+
+        assigned_accounts:
+            getStreamerAssignedSlots(
+                id
+            )
+    };
+}
+
+function createStreamer(
+    slug
+) {
+    const now =
+        Date.now();
+
+    const result =
+        db.prepare(`
+            INSERT INTO streamers (
+                slug,
+                enabled,
+                last_status,
+                created_at,
+                updated_at
+            )
+            VALUES (
+                ?, 1, 'unknown', ?, ?
+            )
+        `).run(
+            slug,
+            now,
+            now
+        );
+
+    return Number(
+        result.lastInsertRowid
+    );
+}
+
+function deleteStreamer(
+    id
+) {
+    return db.prepare(`
+        DELETE FROM streamers
+        WHERE id = ?
+    `).run(id);
+}
+
+function updateStreamerStatus(
+    id,
+    {
+        status,
+        title,
+        viewerCount
+    }
+) {
+    return db.prepare(`
+        UPDATE streamers
+        SET
+            last_status = ?,
+            last_title = ?,
+            last_viewer_count = ?,
+            last_checked_at = ?,
+            updated_at = ?
+        WHERE id = ?
+    `).run(
+        status ||
+            "unknown",
+
+        title ||
+            null,
+
+        Number.isFinite(
+            Number(
+                viewerCount
+            )
+        )
+            ? Number(
+                viewerCount
+            )
+            : null,
+
+        Date.now(),
+
+        Date.now(),
+
+        id
+    );
+}
+
+function updateStreamerAutomation(
+    id,
+    {
+        accountSlotId,
+        presetId,
+        autoCommentEnabled,
+        offlineBufferSeconds
+    }
+) {
+    return db.prepare(`
+        UPDATE streamers
+        SET
+            account_slot_id = ?,
+            preset_id = ?,
+            auto_comment_enabled = ?,
+            offline_buffer_seconds = ?,
+            updated_at = ?
+        WHERE id = ?
+    `).run(
+        accountSlotId || null,
+        presetId || null,
+        autoCommentEnabled ? 1 : 0,
+        Math.max(30, Math.min(1800, Number(offlineBufferSeconds) || 180)),
+        Date.now(),
+        id
+    );
+}
+
+function replaceStreamerAccounts(
+    streamerId,
+    slotIds,
+    activeSlotIds
+) {
+    const uniqueSlotIds = [...new Set(slotIds.map(Number))];
+    const uniqueActiveSlotIds = [...new Set(activeSlotIds.map(Number))];
+    const activeSlotIdSet = new Set(uniqueActiveSlotIds);
+
+    const transaction = db.transaction(() => {
+        db.prepare(`
+            DELETE FROM streamer_comment_assignments
+            WHERE streamer_id = ?
+        `).run(streamerId);
+
+        db.prepare(`
+            DELETE FROM streamer_accounts
+            WHERE streamer_id = ?
+        `).run(streamerId);
+
+        const insert = db.prepare(`
+            INSERT INTO streamer_accounts (
+                streamer_id,
+                slot_id,
+                is_active_sender,
+                created_at
+            ) VALUES (?, ?, ?, ?)
+        `);
+
+        const now = Date.now();
+        uniqueSlotIds.forEach(slotId => insert.run(
+            streamerId,
+            slotId,
+            activeSlotIdSet.has(slotId) ? 1 : 0,
+            now
+        ));
+
+        db.prepare(`
+            UPDATE streamers
+            SET account_slot_id = ?, updated_at = ?
+            WHERE id = ?
+        `).run(uniqueActiveSlotIds[0] || null, now, streamerId);
+    });
+
+    transaction();
+    return getStreamerById(streamerId);
+}
+
+function replaceStreamerComments(
+    streamerId,
+    comments
+) {
+    const transaction =
+        db.transaction(
+            () => {
+                db.prepare(`
+                    DELETE FROM streamer_comment_assignments
+                    WHERE streamer_id = ?
+                `).run(
+                    streamerId
+                );
+
+                db.prepare(`
+                    DELETE FROM streamer_comments
+                    WHERE streamer_id = ?
+                `).run(
+                    streamerId
+                );
+
+                const insert =
+                    db.prepare(`
+                        INSERT INTO streamer_comments (
+                            streamer_id,
+                            content,
+                            created_at
+                        )
+                        VALUES (?, ?, ?)
+                    `);
+
+                const now =
+                    Date.now();
+
+                for (
+                    const comment
+                    of comments
+                ) {
+                    insert.run(
+                        streamerId,
+                        comment,
+                        now
+                    );
+                }
+            }
+        );
+
+    transaction();
+
+    return true;
+}
+
+function getStreamerComments(
+    streamerId
+) {
+    return db.prepare(`
+        SELECT
+            id,
+            content,
+            created_at
+        FROM streamer_comments
+        WHERE streamer_id = ?
+        ORDER BY
+            id ASC
+    `).all(
+        streamerId
+    );
+}
+
+function distributeAccountsAcrossStreamers() {
+    const streamers =
+        db.prepare(`
+            SELECT id
+            FROM streamers
+            WHERE enabled = 1
+            ORDER BY
+                created_at ASC,
+                id ASC
+        `).all();
+
+    const slots = db.prepare(`
+            SELECT
+                s.id
+            FROM account_slots s
+            INNER JOIN accounts a
+                ON a.id = s.account_id
+            WHERE
+                s.enabled = 1
+            ORDER BY
+                s.created_at ASC,
+                s.id ASC
+        `).all();
+
+    if (
+        streamers.length === 0
+    ) {
+        throw new Error(
+            "Add at least one streamer first."
+        );
+    }
+
+    if (slots.length === 0) {
+        throw new Error(
+            "Connect and enable at least one account first."
+        );
+    }
+
+    const transaction =
+        db.transaction(
+            () => {
+                db.prepare(`
+                    DELETE FROM streamer_comment_assignments
+                `).run();
+
+                db.prepare(`
+                    DELETE FROM streamer_accounts
+                `).run();
+
+                const insert =
+                    db.prepare(`
+                        INSERT INTO streamer_accounts (
+                            streamer_id,
+                            slot_id,
+                            is_active_sender,
+                            created_at
+                        )
+                        VALUES (?, ?, 1, ?)
+                    `);
+
+                const now =
+                    Date.now();
+
+                const updateStreamerAccount =
+                    db.prepare(`
+                        UPDATE streamers
+                        SET account_slot_id = ?, updated_at = ?
+                        WHERE id = ?
+                    `);
+
+                streamers.forEach(
+                    (streamer, index) => {
+                        const slot = slots[index % slots.length];
+                        insert.run(streamer.id, slot.id, now);
+                        updateStreamerAccount.run(slot.id, now, streamer.id);
+                    }
+                );
+            }
+        );
+
+    transaction();
+
+    return {
+        streamerCount:
+            streamers.length,
+
+        accountCount:
+            streamers.length
+    };
+}
+
+function distributeStreamerComments(
+    streamerId
+) {
+    const comments =
+        getStreamerComments(
+            streamerId
+        );
+
+    const slots =
+        getStreamerAssignedSlots(
+            streamerId
+        ).filter(
+            slot =>
+                slot.account_id &&
+                slot.enabled
+        );
+
+    if (
+        comments.length === 0
+    ) {
+        throw new Error(
+            "Add comments to this streamer first."
+        );
+    }
+
+    if (
+        slots.length === 0
+    ) {
+        throw new Error(
+            "No connected accounts are assigned to this streamer. Use Assign All Connected Accounts first."
+        );
+    }
+
+    const transaction =
+        db.transaction(
+            () => {
+                db.prepare(`
+                    DELETE FROM streamer_comment_assignments
+                    WHERE streamer_id = ?
+                `).run(
+                    streamerId
+                );
+
+                const insert =
+                    db.prepare(`
+                        INSERT INTO streamer_comment_assignments (
+                            streamer_id,
+                            slot_id,
+                            comment_id,
+                            position,
+                            created_at
+                        )
+                        VALUES (?, ?, ?, ?, ?)
+                    `);
+
+                const now =
+                    Date.now();
+
+                comments.forEach(
+                    (
+                        comment,
+                        index
+                    ) => {
+                        const slot =
+                            slots[
+                                index %
+                                slots.length
+                            ];
+
+                        insert.run(
+                            streamerId,
+                            slot.slot_id,
+                            comment.id,
+                            index,
+                            now
+                        );
+                    }
+                );
+            }
+        );
+
+    transaction();
+
+    return getStreamerDistribution(
+        streamerId
+    );
+}
+
+function getStreamerDistribution(
+    streamerId
+) {
+    const slots =
+        getStreamerAssignedSlots(
+            streamerId
+        );
+
+    return slots.map(
+        slot => ({
+            ...slot,
+
+            comments:
+                db.prepare(`
+                    SELECT
+                        sc.id,
+                        sc.content,
+                        sca.position
+                    FROM streamer_comment_assignments sca
+
+                    INNER JOIN streamer_comments sc
+                        ON sc.id = sca.comment_id
+
+                    WHERE
+                        sca.streamer_id = ?
+                        AND sca.slot_id = ?
+
+                    ORDER BY
+                        sca.position ASC,
+                        sca.id ASC
+                `).all(
+                    streamerId,
+                    slot.slot_id
+                )
+        })
+    );
+}
+
+module.exports = {
+    db,
+
+    saveAccount,
+    getAccounts,
+    getAccountById,
+    updateAccountLabel,
+    deleteAccount,
+    updateAccountTokens,
+
+    getPresets,
+    getPresetById,
+    savePreset,
+    deletePreset,
+
+    createRun,
+    updateRunCounts,
+    finishRun,
+    addRunMessage,
+    getRunHistory,
+    getRunMessages,
+    clearRunHistory,
+
+    getMonitors,
+    getMonitorById,
+    saveMonitor,
+    updateMonitor,
+    updateMonitorStatus,
+    deleteMonitor,
+
+    getAccountSlots,
+    getAccountSlotById,
+    getAccountSlotByAccountId,
+    createAccountSlot,
+    connectAccountSlot,
+    updateAccountSlot,
+    updateAccountSlotCredentials,
+    deleteAccountSlot,
+    getConnectedAccountSlots,
+    getAccountByKickUserId,
+
+    getStreamers,
+    getStreamerById,
+    createStreamer,
+    deleteStreamer,
+    updateStreamerStatus,
+    updateStreamerAutomation,
+    replaceStreamerAccounts,
+    replaceStreamerComments,
+    getStreamerComments,
+    distributeAccountsAcrossStreamers,
+    distributeStreamerComments,
+    getStreamerDistribution
+};

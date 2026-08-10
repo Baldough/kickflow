@@ -1,0 +1,3365 @@
+require("dotenv").config();
+
+const express = require("express");
+const session = require("express-session");
+const path = require("path");
+
+const {
+    saveAccount,
+    getAccounts,
+    getAccountById,
+    deleteAccount,
+    updateAccountLabel,
+    updateAccountTokens,
+    getPresets,
+    getPresetById,
+    savePreset,
+    deletePreset,
+    createRun,
+    updateRunCounts,
+    finishRun,
+    addRunMessage,
+    getRunHistory,
+    getRunMessages,
+    clearRunHistory,
+    getMonitors,
+    getMonitorById,
+    saveMonitor,
+    updateMonitor,
+    updateMonitorStatus,
+    deleteMonitor,
+
+    getAccountSlots,
+    getAccountSlotById,
+    getAccountSlotByAccountId,
+    createAccountSlot,
+    connectAccountSlot,
+    updateAccountSlot,
+    updateAccountSlotCredentials,
+    deleteAccountSlot,
+    getConnectedAccountSlots,
+    getAccountByKickUserId,
+
+    getStreamers,
+    getStreamerById,
+    createStreamer,
+    deleteStreamer,
+    updateStreamerStatus,
+    updateStreamerAutomation,
+    replaceStreamerAccounts,
+    replaceStreamerComments,
+    getStreamerComments,
+    distributeAccountsAcrossStreamers,
+    distributeStreamerComments,
+    getStreamerDistribution
+} = require("./database");
+
+const {
+    generateRandomString,
+    generatePKCE,
+    createAuthorizationUrl,
+    exchangeCodeForToken,
+    refreshAccessToken,
+    getCurrentUser,
+    getChannelBySlug,
+    getLivestreamByBroadcasterId,
+    sendChatMessage
+} = require("./kick");
+
+const {
+    encryptSecret,
+    decryptSecret
+} = require("./credentials");
+
+const app = express();
+
+const PORT = Number(process.env.PORT) || 3000;
+
+const SESSION_SECRET =
+    process.env.SESSION_SECRET;
+
+const DEFAULT_REDIRECT_URI =
+    process.env.KICK_REDIRECT_URI ||
+    `http://localhost:${PORT}/auth/kick/callback`;
+
+if (!SESSION_SECRET) {
+    console.error(
+        "ERROR: SESSION_SECRET is missing from .env"
+    );
+
+    process.exit(1);
+}
+
+app.use(express.json({ limit: "1mb" }));
+app.use(express.urlencoded({ extended: true }));
+
+app.use(
+    session({
+        secret: SESSION_SECRET,
+        resave: false,
+        saveUninitialized: false,
+        cookie: {
+            httpOnly: true,
+            sameSite: "lax",
+            secure: false,
+            maxAge: 1000 * 60 * 15
+        }
+    })
+);
+
+app.use(express.static(path.join(__dirname, "public")));
+
+const commenter = {
+    running: false,
+    armed: false,
+    timer: null,
+    liveMonitorBusy: false,
+    autoLive: false,
+    streamLive: null,
+    liveState: "manual",
+    offlineSince: null,
+    offlineBufferSeconds: 180,
+
+    accountId: null,
+    accountIds: [],
+    accountIndex: 0,
+    accountName: "",
+
+    channelSlug: "",
+    broadcasterUserId: null,
+
+    comments: [],
+    mode: "random",
+    avoidRepeats: true,
+
+    minDelay: 30,
+    maxDelay: 90,
+
+    sequentialIndex: 0,
+    lastMessage: "",
+
+    sent: 0,
+    errors: 0,
+
+    startedAt: null,
+    nextSendAt: null,
+
+    logs: [],
+
+    runId:
+        null
+};
+
+function normalizeChannelSlug(value) {
+    if (!value) return "";
+
+    let slug = String(value).trim();
+
+    slug = slug.replace(
+        /^https?:\/\/(www\.)?kick\.com\//i,
+        ""
+    );
+
+    slug = slug.replace(/^@/, "");
+    slug = slug.split("?")[0];
+    slug = slug.split("#")[0];
+    slug = slug.split("/")[0];
+
+    return slug.trim();
+}
+
+
+function normalizeRedirectUri(
+    value
+) {
+    const text =
+        String(
+            value ||
+            ""
+        ).trim();
+
+    return text ||
+        DEFAULT_REDIRECT_URI;
+}
+
+function getSlotCredentials(
+    slot
+) {
+    if (!slot) {
+        throw new Error(
+            "Account slot was not found."
+        );
+    }
+
+    if (
+        !slot.client_id_encrypted ||
+        !slot.client_secret_encrypted
+    ) {
+        throw new Error(
+            `Kick Developer App credentials are missing for "${slot.label}". Edit the account and save its Client ID and Client Secret first.`
+        );
+    }
+
+    const clientId =
+        decryptSecret(
+            slot.client_id_encrypted
+        );
+
+    const clientSecret =
+        decryptSecret(
+            slot.client_secret_encrypted
+        );
+
+    if (
+        !clientId ||
+        !clientSecret
+    ) {
+        throw new Error(
+            `Saved Kick credentials for "${slot.label}" could not be read.`
+        );
+    }
+
+    return {
+        clientId,
+        clientSecret,
+
+        redirectUri:
+            normalizeRedirectUri(
+                slot.redirect_uri
+            )
+    };
+}
+
+function publicAccountSlot(
+    slot
+) {
+    if (!slot) {
+        return null;
+    }
+
+    let clientId =
+        null;
+
+    if (
+        slot.client_id_encrypted
+    ) {
+        try {
+            clientId =
+                decryptSecret(
+                    slot.client_id_encrypted
+                );
+        }
+        catch {
+            clientId =
+                null;
+        }
+    }
+
+    return {
+        id:
+            slot.id,
+
+        label:
+            slot.label,
+
+        account_id:
+            slot.account_id,
+
+        enabled:
+            Boolean(
+                slot.enabled
+            ),
+
+        callback_name:
+            slot.callback_name ||
+            "Default",
+
+        redirect_uri:
+            slot.redirect_uri ||
+            DEFAULT_REDIRECT_URI,
+
+        client_id:
+            clientId,
+
+        has_client_id:
+            Boolean(
+                slot.client_id_encrypted
+            ),
+
+        has_client_secret:
+            Boolean(
+                slot.client_secret_encrypted
+            ),
+
+        credentials_ready:
+            Boolean(
+                slot.client_id_encrypted &&
+                slot.client_secret_encrypted &&
+                (
+                    slot.redirect_uri ||
+                    DEFAULT_REDIRECT_URI
+                )
+            ),
+
+        credential_updated_at:
+            slot.credential_updated_at,
+
+        created_at:
+            slot.created_at,
+
+        updated_at:
+            slot.updated_at,
+
+        kick_user_id:
+            slot.kick_user_id,
+
+        kick_name:
+            slot.kick_name,
+
+        profile_picture:
+            slot.profile_picture,
+
+        scope:
+            slot.scope,
+
+        expires_at:
+            slot.expires_at,
+
+        sent_count:
+            Number(
+                slot.sent_count ||
+                0
+            ),
+
+        connected:
+            Boolean(
+                slot.connected
+            )
+    };
+}
+
+function publicAccountSlots(
+    slots
+) {
+    return slots.map(
+        publicAccountSlot
+    );
+}
+
+function addLog(type, text) {
+    commenter.logs.unshift({
+        time: new Date().toISOString(),
+        type,
+        text
+    });
+
+    commenter.logs = commenter.logs.slice(0, 100);
+}
+
+function randomDelaySeconds() {
+    const min = commenter.minDelay;
+    const max = commenter.maxDelay;
+
+    return (
+        Math.floor(
+            Math.random() * (max - min + 1)
+        ) + min
+    );
+}
+
+function pickComment() {
+    if (commenter.comments.length === 0) {
+        return null;
+    }
+
+    if (commenter.mode === "sequential") {
+        const message =
+            commenter.comments[
+                commenter.sequentialIndex %
+                commenter.comments.length
+            ];
+
+        commenter.sequentialIndex += 1;
+        return message;
+    }
+
+    if (commenter.comments.length === 1) {
+        return commenter.comments[0];
+    }
+
+    let message =
+        commenter.comments[
+            Math.floor(
+                Math.random() *
+                commenter.comments.length
+            )
+        ];
+
+    if (
+        commenter.avoidRepeats &&
+        message === commenter.lastMessage
+    ) {
+        for (let i = 0; i < 10; i++) {
+            const candidate =
+                commenter.comments[
+                    Math.floor(
+                        Math.random() *
+                        commenter.comments.length
+                    )
+                ];
+
+            if (candidate !== commenter.lastMessage) {
+                message = candidate;
+                break;
+            }
+        }
+    }
+
+    return message;
+}
+
+async function refreshStoredAccount(
+    account
+) {
+    if (
+        !account ||
+        !account.refresh_token
+    ) {
+        throw new Error(
+            "No refresh token is available. Reconnect the Kick account."
+        );
+    }
+
+    const slot =
+        getAccountSlotByAccountId(
+            account.id
+        );
+
+    if (!slot) {
+        throw new Error(
+            "This Kick account is not attached to an account slot."
+        );
+    }
+
+    const credentials =
+        getSlotCredentials(
+            slot
+        );
+
+    const token =
+        await refreshAccessToken({
+            refreshToken:
+                account.refresh_token,
+
+            clientId:
+                credentials.clientId,
+
+            clientSecret:
+                credentials.clientSecret
+        });
+
+    if (
+        !token ||
+        !token.access_token
+    ) {
+        throw new Error(
+            "Kick did not return a refreshed access token."
+        );
+    }
+
+    updateAccountTokens(
+        account.id,
+        token
+    );
+
+    return getAccountById(
+        account.id
+    );
+}
+
+async function ensureFreshAccount(account) {
+    if (!account) {
+        throw new Error("Kick account not found.");
+    }
+
+    const expiresAt = Number(account.expires_at || 0);
+
+    if (
+        expiresAt > 0 &&
+        expiresAt <= Date.now() + 60 * 1000
+    ) {
+        return await refreshStoredAccount(account);
+    }
+
+    return account;
+}
+
+async function sendWithRefreshRetry(
+    account,
+    broadcasterUserId,
+    message
+) {
+    let activeAccount =
+        await ensureFreshAccount(account);
+
+    try {
+        return await sendChatMessage(
+            activeAccount.access_token,
+            broadcasterUserId,
+            message
+        );
+    } catch (error) {
+        if (
+            error.response &&
+            error.response.status === 401 &&
+            activeAccount.refresh_token
+        ) {
+            activeAccount =
+                await refreshStoredAccount(activeAccount);
+
+            return await sendChatMessage(
+                activeAccount.access_token,
+                broadcasterUserId,
+                message
+            );
+        }
+
+        throw error;
+    }
+}
+
+function resetCommenterState() {
+    if (commenter.timer) {
+        clearTimeout(commenter.timer);
+    }
+
+    commenter.running = false;
+    commenter.armed = false;
+    commenter.timer = null;
+    commenter.liveMonitorBusy = false;
+    commenter.autoLive = false;
+    commenter.streamLive = null;
+    commenter.liveState = "manual";
+    commenter.offlineSince = null;
+    commenter.offlineBufferSeconds = 180;
+
+    commenter.accountId = null;
+    commenter.accountIds = [];
+    commenter.accountIndex = 0;
+    commenter.accountName = "";
+
+    commenter.channelSlug = "";
+    commenter.broadcasterUserId = null;
+
+    commenter.comments = [];
+    commenter.mode = "random";
+    commenter.avoidRepeats = true;
+
+    commenter.minDelay = 30;
+    commenter.maxDelay = 90;
+
+    commenter.sequentialIndex = 0;
+    commenter.lastMessage = "";
+
+    commenter.sent = 0;
+    commenter.errors = 0;
+
+    commenter.startedAt = null;
+    commenter.nextSendAt = null;
+
+    commenter.logs = [];
+
+    commenter.runId =
+        null;
+}
+
+function stopCommenter(
+    reason
+) {
+    if (
+        commenter.timer
+    ) {
+        clearTimeout(
+            commenter.timer
+        );
+    }
+
+    commenter.timer =
+        null;
+
+    commenter.running =
+        false;
+
+    commenter.armed =
+        false;
+
+    commenter.liveState =
+        "stopped";
+
+    commenter.offlineSince =
+        null;
+
+    commenter.nextSendAt =
+        null;
+
+    if (reason) {
+        addLog(
+            "info",
+            reason
+        );
+    }
+
+    if (
+        commenter.runId
+    ) {
+        try {
+            finishRun(
+                commenter.runId,
+                commenter.sent,
+                commenter.errors,
+                reason ||
+                    "Stopped"
+            );
+        }
+        catch (error) {
+            console.error(
+                "Could not finalize run history:",
+                error
+            );
+        }
+    }
+}
+
+function pauseCommenterForOffline() {
+    if (commenter.timer) {
+        clearTimeout(commenter.timer);
+    }
+
+    commenter.timer = null;
+    commenter.running = false;
+    commenter.nextSendAt = null;
+}
+
+async function checkCommenterLiveStatus() {
+    if (
+        !commenter.armed ||
+        !commenter.autoLive ||
+        commenter.liveMonitorBusy ||
+        commenter.accountIds.length === 0
+    ) {
+        return;
+    }
+
+    commenter.liveMonitorBusy = true;
+
+    try {
+        let account = getAccountById(commenter.accountIds[0]);
+        if (!account) {
+            stopCommenter("Live monitoring stopped because its account is unavailable.");
+            return;
+        }
+
+        account = await ensureFreshAccount(account);
+
+        const livestream = await getLivestreamByBroadcasterId(
+            account.access_token,
+            commenter.broadcasterUserId
+        );
+
+        if (livestream) {
+            const wasPaused = !commenter.running;
+            commenter.streamLive = true;
+            commenter.offlineSince = null;
+            commenter.liveState = "live";
+
+            if (wasPaused) {
+                commenter.running = true;
+                addLog("success", `@${commenter.channelSlug} is live. Commenting started.`);
+                scheduleNext(randomDelaySeconds());
+            }
+            return;
+        }
+
+        commenter.streamLive = false;
+
+        if (!commenter.offlineSince) {
+            commenter.offlineSince = Date.now();
+            commenter.liveState = "buffering";
+            pauseCommenterForOffline();
+            addLog(
+                "warning",
+                `Stream went offline. Waiting ${commenter.offlineBufferSeconds} seconds for it to resume.`
+            );
+            return;
+        }
+
+        const offlineSeconds =
+            Math.floor((Date.now() - commenter.offlineSince) / 1000);
+
+        commenter.liveState =
+            offlineSeconds < commenter.offlineBufferSeconds
+                ? "buffering"
+                : "waiting";
+    }
+    catch (error) {
+        addLog("warning", `Could not check live status: ${error.message}`);
+    }
+    finally {
+        commenter.liveMonitorBusy = false;
+    }
+}
+
+function scheduleNext(delaySeconds) {
+    if (!commenter.running) {
+        return;
+    }
+
+    const delayMs = delaySeconds * 1000;
+
+    commenter.nextSendAt =
+        Date.now() + delayMs;
+
+    commenter.timer =
+        setTimeout(
+            runCommenterOnce,
+            delayMs
+        );
+}
+
+async function runCommenterOnce() {
+    commenter.timer = null;
+    commenter.nextSendAt = null;
+
+    if (!commenter.running) {
+        return;
+    }
+
+    const activeAccountId =
+        commenter.accountIds.length > 0
+            ? commenter.accountIds[
+                commenter.accountIndex % commenter.accountIds.length
+            ]
+            : commenter.accountId;
+
+    const account =
+        getAccountById(activeAccountId);
+
+    if (!account) {
+        commenter.errors += 1;
+
+        stopCommenter(
+            "Stopped because a selected account no longer exists."
+        );
+
+        return;
+    }
+
+    const message = pickComment();
+
+    if (!message) {
+        commenter.errors += 1;
+
+        stopCommenter(
+            "Stopped because there are no comments to send."
+        );
+
+        return;
+    }
+
+    try {
+        await sendWithRefreshRetry(
+            account,
+            commenter.broadcasterUserId,
+            message
+        );
+
+        commenter.sent += 1;
+        commenter.lastMessage = message;
+
+        if (
+            commenter.runId
+        ) {
+            addRunMessage({
+                runId:
+                    commenter.runId,
+
+                accountId:
+                    account.id,
+
+                accountName:
+                    account.name,
+
+                channel:
+                    commenter.channelSlug,
+
+                message:
+                    message,
+
+                status:
+                    "sent",
+
+                errorText:
+                    null
+            });
+
+            updateRunCounts(
+                commenter.runId,
+                commenter.sent,
+                commenter.errors
+            );
+        }
+
+        addLog(
+            "success",
+            `${account.name} → ${commenter.channelSlug}: ${message}`
+        );
+
+        commenter.accountIndex =
+            (commenter.accountIndex + 1) %
+            Math.max(commenter.accountIds.length, 1);
+
+        scheduleNext(
+            randomDelaySeconds()
+        );
+    } catch (error) {
+        commenter.errors += 1;
+
+        const errorTextForHistory =
+            error.response &&
+            error.response.data &&
+            error.response.data.message
+                ? String(
+                    error.response.data.message
+                )
+                : String(
+                    error.message ||
+                    "Unknown error"
+                );
+
+        if (
+            commenter.runId
+        ) {
+            addRunMessage({
+                runId:
+                    commenter.runId,
+
+                accountId:
+                    account.id,
+
+                accountName:
+                    account.name,
+
+                channel:
+                    commenter.channelSlug,
+
+                message:
+                    message,
+
+                status:
+                    "error",
+
+                errorText:
+                    errorTextForHistory
+            });
+
+            updateRunCounts(
+                commenter.runId,
+                commenter.sent,
+                commenter.errors
+            );
+        }
+
+        const status =
+            error.response
+                ? error.response.status
+                : 0;
+
+        if (status === 429) {
+            addLog(
+                "warning",
+                "Kick rate limit reached. Waiting before the next attempt."
+            );
+
+            scheduleNext(
+                Math.max(
+                    60,
+                    commenter.maxDelay
+                )
+            );
+
+            return;
+        }
+
+        if (
+            status === 401 ||
+            status === 403
+        ) {
+            stopCommenter(
+                "Kick authorization or permission failed. Reconnect the account and start again."
+            );
+
+            return;
+        }
+
+        const messageText =
+            error.response &&
+            error.response.data &&
+            error.response.data.message
+                ? error.response.data.message
+                : error.message;
+
+        addLog(
+            "error",
+            `Send failed: ${messageText}`
+        );
+
+        scheduleNext(
+            Math.max(
+                60,
+                commenter.minDelay
+            )
+        );
+    }
+}
+
+function getPublicCommenterStatus() {
+    return {
+        running: commenter.running,
+        armed: commenter.armed,
+        autoLive: commenter.autoLive,
+        streamLive: commenter.streamLive,
+        liveState: commenter.liveState,
+        offlineSince: commenter.offlineSince,
+        offlineBufferSeconds: commenter.offlineBufferSeconds,
+
+        accountId: commenter.accountId,
+        accountIds: commenter.accountIds,
+        accountCount:
+            commenter.accountIds.length ||
+            (commenter.accountId ? 1 : 0),
+        accountName: commenter.accountName,
+
+        channel: commenter.channelSlug,
+
+        mode: commenter.mode,
+        minDelay: commenter.minDelay,
+        maxDelay: commenter.maxDelay,
+
+        sent: commenter.sent,
+        errors: commenter.errors,
+
+        startedAt: commenter.startedAt,
+        nextSendAt: commenter.nextSendAt,
+
+        lastMessage: commenter.lastMessage,
+        commentCount: commenter.comments.length,
+
+        runId:
+            commenter.runId,
+
+        logs: commenter.logs
+    };
+}
+
+const streamerAutomationJobs = new Map();
+
+function getPublicStreamerAutomationJobs() {
+    return [...streamerAutomationJobs.values()].map(job => ({
+        streamerId: job.streamerId,
+        channel: job.channelSlug,
+        running: job.running,
+        armed: job.armed,
+        streamLive: job.streamLive,
+        liveState: job.liveState,
+        accountCount: job.accountIds.length,
+        sent: job.sent,
+        errors: job.errors,
+        nextSendAt: job.nextSendAt
+    }));
+}
+
+function stopStreamerAutomationJob(streamerId, reason = "Stopped by user.") {
+    const job = streamerAutomationJobs.get(Number(streamerId));
+    if (!job) return false;
+    if (job.timer) clearTimeout(job.timer);
+    job.timer = null;
+    job.running = false;
+    job.armed = false;
+    job.liveState = "stopped";
+    job.nextSendAt = null;
+    streamerAutomationJobs.delete(Number(streamerId));
+    console.log(`[Auto @${job.channelSlug}] ${reason}`);
+    return true;
+}
+
+function pickStreamerAutomationComment(job) {
+    if (job.comments.length === 0) return "";
+    if (job.mode === "sequential") {
+        const message = job.comments[job.sequentialIndex % job.comments.length];
+        job.sequentialIndex += 1;
+        return message;
+    }
+    if (job.comments.length === 1) return job.comments[0];
+    let message = job.comments[Math.floor(Math.random() * job.comments.length)];
+    if (job.avoidRepeats && message === job.lastMessage) {
+        const alternatives = job.comments.filter(item => item !== job.lastMessage);
+        if (alternatives.length) message = alternatives[Math.floor(Math.random() * alternatives.length)];
+    }
+    return message;
+}
+
+function scheduleStreamerAutomationJob(job, delaySeconds) {
+    if (!job.running || !job.armed) return;
+    const delayMs = Math.max(1, Number(delaySeconds)) * 1000;
+    job.nextSendAt = Date.now() + delayMs;
+    job.timer = setTimeout(() => runStreamerAutomationJobOnce(job), delayMs);
+}
+
+async function runStreamerAutomationJobOnce(job) {
+    job.timer = null;
+    job.nextSendAt = null;
+    if (!job.running || !job.armed || !streamerAutomationJobs.has(job.streamerId)) return;
+
+    const accountId = job.accountIds[job.accountIndex % job.accountIds.length];
+    const account = getAccountById(accountId);
+    const message = pickStreamerAutomationComment(job);
+    if (!account || !message) {
+        job.errors += 1;
+        stopStreamerAutomationJob(job.streamerId, "An account or comment is unavailable.");
+        return;
+    }
+
+    try {
+        await sendWithRefreshRetry(account, job.broadcasterUserId, message);
+        job.sent += 1;
+        job.lastMessage = message;
+        job.accountIndex = (job.accountIndex + 1) % job.accountIds.length;
+        console.log(`[Auto @${job.channelSlug}] ${account.name}: ${message}`);
+        const delay = job.minDelay + Math.floor(Math.random() * (job.maxDelay - job.minDelay + 1));
+        scheduleStreamerAutomationJob(job, delay);
+    }
+    catch (error) {
+        job.errors += 1;
+        const status = error.response ? error.response.status : 0;
+        if ((status === 401 || status === 403) && job.accountIds.length > 1) {
+            job.accountIds = job.accountIds.filter(id => id !== accountId);
+            job.accountIndex %= job.accountIds.length;
+        }
+        else if (status === 401 || status === 403) {
+            stopStreamerAutomationJob(job.streamerId, "Its sender authorization failed.");
+            return;
+        }
+        scheduleStreamerAutomationJob(job, Math.max(status === 429 ? 60 : job.minDelay, job.minDelay));
+    }
+}
+
+async function checkAllStreamerAutomationJobs() {
+    for (const job of streamerAutomationJobs.values()) {
+        if (!job.armed || job.liveMonitorBusy || job.accountIds.length === 0) continue;
+        job.liveMonitorBusy = true;
+        try {
+            let account = getAccountById(job.accountIds[0]);
+            if (!account) {
+                stopStreamerAutomationJob(job.streamerId, "Its monitoring account is unavailable.");
+                continue;
+            }
+            account = await ensureFreshAccount(account);
+            const livestream = await getLivestreamByBroadcasterId(account.access_token, job.broadcasterUserId);
+            job.streamLive = Boolean(livestream);
+            if (livestream) {
+                job.liveState = "live";
+                job.offlineSince = null;
+                if (!job.running) {
+                    job.running = true;
+                    scheduleStreamerAutomationJob(job, job.minDelay);
+                }
+            }
+            else {
+                if (!job.offlineSince) job.offlineSince = Date.now();
+                const offlineSeconds = Math.floor((Date.now() - job.offlineSince) / 1000);
+                job.liveState = offlineSeconds < job.offlineBufferSeconds ? "buffering" : "waiting";
+                if (offlineSeconds >= job.offlineBufferSeconds && job.running) {
+                    if (job.timer) clearTimeout(job.timer);
+                    job.timer = null;
+                    job.running = false;
+                    job.nextSendAt = null;
+                }
+            }
+        }
+        catch (error) {
+            job.errors += 1;
+        }
+        finally {
+            job.liveMonitorBusy = false;
+        }
+    }
+}
+
+
+/*
+========================================
+ACCOUNT READINESS / ACCOUNT SLOTS
+========================================
+*/
+
+app.get(
+    "/api/account-slots",
+    (req, res) => {
+        try {
+            res.json({
+                success:
+                    true,
+
+                slots:
+                    publicAccountSlots(
+                        getAccountSlots()
+                    )
+            });
+        }
+        catch (error) {
+            console.error(
+                "Account slot list error:",
+                error
+            );
+
+            res.status(500).json({
+                success:
+                    false,
+
+                error:
+                    "Could not load account readiness."
+            });
+        }
+    }
+);
+
+
+app.post(
+    "/api/account-slots",
+    (req, res) => {
+        try {
+            const label =
+                String(
+                    req.body.label ||
+                    ""
+                ).trim();
+
+            const clientId =
+                String(
+                    req.body.clientId ||
+                    ""
+                ).trim();
+
+            const clientSecret =
+                String(
+                    req.body.clientSecret ||
+                    ""
+                ).trim();
+
+            const redirectUri =
+                normalizeRedirectUri(
+                    req.body.redirectUri
+                );
+
+            if (
+                !label ||
+                label.length > 50
+            ) {
+                return res.status(400).json({
+                    success:
+                        false,
+
+                    error:
+                        "Account label must contain 1 to 50 characters."
+                });
+            }
+
+            if (!clientId) {
+                return res.status(400).json({
+                    success:
+                        false,
+
+                    error:
+                        "Enter the Kick Developer App Client ID."
+                });
+            }
+
+            if (!clientSecret) {
+                return res.status(400).json({
+                    success:
+                        false,
+
+                    error:
+                        "Enter the Kick Developer App Client Secret."
+                });
+            }
+
+            if (
+                clientId.length > 300 ||
+                clientSecret.length > 500 ||
+                redirectUri.length > 1000
+            ) {
+                return res.status(400).json({
+                    success:
+                        false,
+
+                    error:
+                        "One or more credential fields are too long."
+                });
+            }
+
+            let id;
+
+            try {
+                id =
+                    createAccountSlot({
+                        label,
+
+                        clientIdEncrypted:
+                            encryptSecret(
+                                clientId
+                            ),
+
+                        clientSecretEncrypted:
+                            encryptSecret(
+                                clientSecret
+                            ),
+
+                        redirectUri:
+                            redirectUri
+                    });
+            }
+            catch (databaseError) {
+                if (
+                    String(
+                        databaseError.message ||
+                        ""
+                    ).includes(
+                        "UNIQUE constraint failed"
+                    )
+                ) {
+                    return res.status(409).json({
+                        success:
+                            false,
+
+                        error:
+                            "That account label is already in use."
+                    });
+                }
+
+                throw databaseError;
+            }
+
+            res.json({
+                success:
+                    true,
+
+                slot:
+                    publicAccountSlot(
+                        getAccountSlotById(
+                            id
+                        )
+                    )
+            });
+        }
+        catch (error) {
+            console.error(
+                "Create account slot error:",
+                error
+            );
+
+            res.status(500).json({
+                success:
+                    false,
+
+                error:
+                    "Could not create the account."
+            });
+        }
+    }
+);
+
+
+app.patch(
+    "/api/account-slots/:id",
+    (req, res) => {
+        try {
+            const id =
+                Number(
+                    req.params.id
+                );
+
+            const current =
+                getAccountSlotById(
+                    id
+                );
+
+            if (!current) {
+                return res.status(404).json({
+                    success:
+                        false,
+
+                    error:
+                        "Account slot not found."
+                });
+            }
+
+            const label =
+                String(
+                    req.body.label !==
+                        undefined
+                        ? req.body.label
+                        : current.label
+                ).trim();
+
+            const enabled =
+                req.body.enabled !==
+                    undefined
+                    ? Boolean(
+                        req.body.enabled
+                    )
+                    : Boolean(
+                        current.enabled
+                    );
+
+            const clientIdInput =
+                req.body.clientId !==
+                    undefined
+                    ? String(
+                        req.body.clientId ||
+                        ""
+                    ).trim()
+                    : null;
+
+            const clientSecretInput =
+                req.body.clientSecret !==
+                    undefined
+                    ? String(
+                        req.body.clientSecret ||
+                        ""
+                    ).trim()
+                    : null;
+
+            const redirectUriInput =
+                req.body.redirectUri !==
+                    undefined
+                    ? normalizeRedirectUri(
+                        req.body.redirectUri
+                    )
+                    : null;
+
+            if (
+                !label ||
+                label.length > 50
+            ) {
+                return res.status(400).json({
+                    success:
+                        false,
+
+                    error:
+                        "Account label must contain 1 to 50 characters."
+                });
+            }
+
+            if (
+                clientIdInput !==
+                    null &&
+                !clientIdInput
+            ) {
+                return res.status(400).json({
+                    success:
+                        false,
+
+                    error:
+                        "Client ID cannot be empty."
+                });
+            }
+
+            if (
+                clientIdInput &&
+                clientIdInput.length > 300
+            ) {
+                return res.status(400).json({
+                    success:
+                        false,
+
+                    error:
+                        "Client ID is too long."
+                });
+            }
+
+            if (
+                clientSecretInput &&
+                clientSecretInput.length > 500
+            ) {
+                return res.status(400).json({
+                    success:
+                        false,
+
+                    error:
+                        "Client Secret is too long."
+                });
+            }
+
+            try {
+                updateAccountSlot(
+                    id,
+                    {
+                        label,
+                        enabled
+                    }
+                );
+
+                const credentialPatch = {};
+
+                if (
+                    clientIdInput !==
+                    null
+                ) {
+                    credentialPatch.clientIdEncrypted =
+                        encryptSecret(
+                            clientIdInput
+                        );
+                }
+
+                /*
+                Blank Client Secret on Edit means:
+                keep the already-saved secret.
+                */
+                if (
+                    clientSecretInput
+                ) {
+                    credentialPatch.clientSecretEncrypted =
+                        encryptSecret(
+                            clientSecretInput
+                        );
+                }
+
+                if (
+                    redirectUriInput !==
+                    null
+                ) {
+                    credentialPatch.redirectUri =
+                        redirectUriInput;
+                }
+
+                if (
+                    Object.keys(
+                        credentialPatch
+                    ).length > 0
+                ) {
+                    updateAccountSlotCredentials(
+                        id,
+                        credentialPatch
+                    );
+                }
+            }
+            catch (databaseError) {
+                if (
+                    String(
+                        databaseError.message ||
+                        ""
+                    ).includes(
+                        "UNIQUE constraint failed"
+                    )
+                ) {
+                    return res.status(409).json({
+                        success:
+                            false,
+
+                        error:
+                            "That account label is already in use."
+                    });
+                }
+
+                throw databaseError;
+            }
+
+            res.json({
+                success:
+                    true,
+
+                slot:
+                    publicAccountSlot(
+                        getAccountSlotById(
+                            id
+                        )
+                    )
+            });
+        }
+        catch (error) {
+            console.error(
+                "Update account slot error:",
+                error
+            );
+
+            res.status(500).json({
+                success:
+                    false,
+
+                error:
+                    "Could not update the account."
+            });
+        }
+    }
+);
+
+
+app.delete(
+    "/api/account-slots/:id",
+    (req, res) => {
+        try {
+            const id =
+                Number(
+                    req.params.id
+                );
+
+            const current =
+                getAccountSlotById(
+                    id
+                );
+
+            if (!current) {
+                return res.status(404).json({
+                    success:
+                        false,
+
+                    error:
+                        "Account slot not found."
+                });
+            }
+
+            if (
+                commenter.running &&
+                current.account_id &&
+                (
+                    commenter.accountId === current.account_id ||
+                    commenter.accountIds.includes(Number(current.account_id))
+                )
+            ) {
+                return res.status(409).json({
+                    success:
+                        false,
+
+                    error:
+                        "Stop the commenter before deleting its active account slot."
+                });
+            }
+
+            deleteAccountSlot(
+                id
+            );
+
+            res.json({
+                success:
+                    true
+            });
+        }
+        catch (error) {
+            console.error(
+                "Delete account slot error:",
+                error
+            );
+
+            res.status(500).json({
+                success:
+                    false,
+
+                error:
+                    "Could not delete the account slot."
+            });
+        }
+    }
+);
+
+
+/*
+========================================
+STREAMERS + COMMENT DISTRIBUTION
+========================================
+*/
+
+async function getAnyConnectedAccountForApi() {
+    const slots =
+        getConnectedAccountSlots();
+
+    if (
+        slots.length === 0
+    ) {
+        throw new Error(
+            "Connect at least one Kick account first."
+        );
+    }
+
+    let account =
+        getAccountById(
+            slots[0].account_id
+        );
+
+    account =
+        await ensureFreshAccount(
+            account
+        );
+
+    return account;
+}
+
+
+async function refreshNewStreamerStatus(
+    streamer
+) {
+    const assigned =
+        streamer.assigned_accounts ||
+        [];
+
+    let account = null;
+
+    if (
+        assigned.length > 0 &&
+        assigned[0].account_id
+    ) {
+        account =
+            getAccountById(
+                assigned[0].account_id
+            );
+    }
+
+    if (!account) {
+        account =
+            await getAnyConnectedAccountForApi();
+    }
+    else {
+        account =
+            await ensureFreshAccount(
+                account
+            );
+    }
+
+    const channel =
+        await getChannelBySlug(
+            account.access_token,
+            streamer.slug
+        );
+
+    if (!channel) {
+        updateStreamerStatus(
+            streamer.id,
+            {
+                status:
+                    "not_found",
+
+                title:
+                    null,
+
+                viewerCount:
+                    null
+            }
+        );
+
+        return;
+    }
+
+    const livestream =
+        await getLivestreamByBroadcasterId(
+            account.access_token,
+            channel.broadcaster_user_id
+        );
+
+    if (!livestream) {
+        updateStreamerStatus(
+            streamer.id,
+            {
+                status:
+                    "offline",
+
+                title:
+                    null,
+
+                viewerCount:
+                    0
+            }
+        );
+
+        return;
+    }
+
+    updateStreamerStatus(
+        streamer.id,
+        {
+            status:
+                "live",
+
+            title:
+                livestream.stream_title ||
+                livestream.title ||
+                null,
+
+            viewerCount:
+                Number(
+                    livestream.viewer_count ||
+                    livestream.viewers ||
+                    0
+                )
+        }
+    );
+}
+
+
+app.get(
+    "/api/streamers",
+    (req, res) => {
+        try {
+            res.json({
+                success:
+                    true,
+
+                streamers:
+                    getStreamers()
+            });
+        }
+        catch (error) {
+            console.error(
+                "Streamer list error:",
+                error
+            );
+
+            res.status(500).json({
+                success:
+                    false,
+
+                error:
+                    "Could not load streamers."
+            });
+        }
+    }
+);
+
+app.get("/api/presets", (req, res) => {
+    try {
+        res.json({ success: true, presets: getPresets() });
+    }
+    catch (error) {
+        res.status(500).json({ success: false, error: "Could not load presets." });
+    }
+});
+
+app.post("/api/presets", (req, res) => {
+    try {
+        const name = String(req.body.name || "").trim();
+        const comments = Array.isArray(req.body.comments)
+            ? req.body.comments.map(item => String(item).trim()).filter(Boolean)
+            : [];
+        if (!name) return res.status(400).json({ success: false, error: "Enter a preset name." });
+        if (comments.length === 0) return res.status(400).json({ success: false, error: "Add at least one comment." });
+
+        const saved = savePreset({
+            name,
+            comments,
+            mode: req.body.mode,
+            avoid_repeats: req.body.avoidRepeats !== false,
+            min_delay: Math.max(30, Number(req.body.minDelay) || 30),
+            max_delay: Math.max(30, Number(req.body.maxDelay) || 90)
+        });
+        res.json({ success: true, preset: getPresetById(saved.id) });
+    }
+    catch (error) {
+        res.status(500).json({ success: false, error: "Could not save preset." });
+    }
+});
+
+app.delete("/api/presets/:id", (req, res) => {
+    try {
+        deletePreset(Number(req.params.id));
+        res.json({ success: true });
+    }
+    catch (error) {
+        res.status(500).json({ success: false, error: "Could not delete preset." });
+    }
+});
+
+app.patch("/api/streamers/:id/automation", (req, res) => {
+    try {
+        const id = Number(req.params.id);
+        const accountSlotId = Number(req.body.accountSlotId || 0);
+        const presetId = Number(req.body.presetId || 0);
+        const offlineBufferSeconds = Number(req.body.offlineBufferSeconds || 180);
+
+        const streamer = getStreamerById(id);
+        const slot = getAccountSlotById(accountSlotId);
+        const preset = getPresetById(presetId);
+
+        if (!streamer) return res.status(404).json({ success: false, error: "Streamer not found." });
+        if (!slot || !slot.connected || !slot.enabled) {
+            return res.status(400).json({ success: false, error: "Choose one connected, enabled account." });
+        }
+        if (!preset) return res.status(400).json({ success: false, error: "Choose a saved comment preset." });
+        if (offlineBufferSeconds < 30 || offlineBufferSeconds > 1800) {
+            return res.status(400).json({ success: false, error: "Buffer must be between 30 and 1800 seconds." });
+        }
+
+        updateStreamerAutomation(id, {
+            accountSlotId,
+            presetId,
+            autoCommentEnabled: req.body.autoCommentEnabled === true,
+            offlineBufferSeconds
+        });
+
+        res.json({ success: true, streamer: getStreamerById(id) });
+    }
+    catch (error) {
+        console.error("Streamer automation update error:", error);
+        res.status(500).json({ success: false, error: "Could not save streamer automation." });
+    }
+});
+
+app.patch("/api/streamers/:id/accounts", (req, res) => {
+    try {
+        const id = Number(req.params.id);
+        const slotIds = Array.isArray(req.body.slotIds)
+            ? [...new Set(req.body.slotIds.map(Number))]
+            : [];
+        const activeSlotIds = Array.isArray(req.body.activeSlotIds)
+            ? [...new Set(req.body.activeSlotIds.map(Number))]
+            : [Number(req.body.activeSlotId)].filter(Number.isInteger);
+
+        if (!getStreamerById(id)) {
+            return res.status(404).json({ success: false, error: "Streamer not found." });
+        }
+
+        if (
+            slotIds.length === 0 ||
+            activeSlotIds.length === 0 ||
+            activeSlotIds.some(slotId => !slotIds.includes(slotId))
+        ) {
+            return res.status(400).json({
+                success: false,
+                error: "Select at least one account and designate one or more active senders."
+            });
+        }
+
+        const slots = slotIds.map(slotId => getAccountSlotById(slotId));
+        if (slots.some(slot => !slot || !slot.connected || !slot.enabled)) {
+            return res.status(400).json({
+                success: false,
+                error: "Only connected, enabled accounts can be associated."
+            });
+        }
+
+        const streamer = replaceStreamerAccounts(id, slotIds, activeSlotIds);
+        res.json({ success: true, streamer });
+    }
+    catch (error) {
+        console.error("Streamer account assignment error:", error);
+        res.status(500).json({ success: false, error: "Could not save streamer accounts." });
+    }
+});
+
+app.post("/api/streamers/:id/auto-start", async (req, res) => {
+    try {
+        const streamerId = Number(req.params.id);
+        const streamer = getStreamerById(streamerId);
+        if (!streamer) return res.status(404).json({ success: false, error: "Streamer not found." });
+        if (streamerAutomationJobs.has(streamerId)) {
+            return res.status(409).json({ success: false, error: "Auto-detect is already enabled for this streamer." });
+        }
+
+        const activeSlots = (streamer.assigned_accounts || [])
+            .filter(item => item.is_active_sender && item.account_id && item.enabled);
+        const preset = getPresetById(Number(streamer.preset_id));
+        if (activeSlots.length === 0) {
+            return res.status(400).json({ success: false, error: "Choose at least one connected, enabled active sender." });
+        }
+        if (!preset || !Array.isArray(preset.comments) || preset.comments.length === 0) {
+            return res.status(400).json({ success: false, error: "Choose a saved comment preset." });
+        }
+
+        const freshAccounts = [];
+        for (const slot of activeSlots) {
+            freshAccounts.push(await ensureFreshAccount(getAccountById(Number(slot.account_id))));
+        }
+        const channel = await getChannelBySlug(freshAccounts[0].access_token, streamer.slug);
+        if (!channel) return res.status(404).json({ success: false, error: "Kick channel was not found." });
+
+        const job = {
+            streamerId,
+            channelSlug: channel.slug || streamer.slug,
+            broadcasterUserId: channel.broadcaster_user_id,
+            accountIds: freshAccounts.map(account => Number(account.id)),
+            accountIndex: 0,
+            comments: preset.comments,
+            mode: preset.mode === "sequential" ? "sequential" : "random",
+            avoidRepeats: preset.avoid_repeats !== false,
+            sequentialIndex: 0,
+            lastMessage: "",
+            minDelay: Math.max(30, Number(preset.min_delay) || 30),
+            maxDelay: Math.max(30, Number(preset.max_delay) || 90),
+            offlineBufferSeconds: Math.max(30, Math.min(1800, Number(streamer.offline_buffer_seconds) || 180)),
+            offlineSince: null,
+            running: false,
+            armed: true,
+            streamLive: null,
+            liveState: "checking",
+            liveMonitorBusy: false,
+            timer: null,
+            nextSendAt: null,
+            sent: 0,
+            errors: 0
+        };
+        streamerAutomationJobs.set(streamerId, job);
+        await checkAllStreamerAutomationJobs();
+        res.json({ success: true, job: getPublicStreamerAutomationJobs().find(item => item.streamerId === streamerId) });
+    }
+    catch (error) {
+        console.error("Start streamer automation error:", error);
+        res.status(500).json({ success: false, error: error.message || "Could not enable auto-detect." });
+    }
+});
+
+app.post("/api/streamers/:id/auto-stop", (req, res) => {
+    const streamerId = Number(req.params.id);
+    stopStreamerAutomationJob(streamerId);
+    res.json({ success: true, jobs: getPublicStreamerAutomationJobs() });
+});
+
+app.post("/api/streamers/auto-stop-all", (req, res) => {
+    [...streamerAutomationJobs.keys()].forEach(streamerId => stopStreamerAutomationJob(streamerId, "Emergency stop."));
+    res.json({ success: true, jobs: [] });
+});
+
+
+app.post(
+    "/api/streamers",
+    async (req, res) => {
+        try {
+            const requestedSlug =
+                normalizeChannelSlug(
+                    req.body.slug
+                );
+
+            if (!requestedSlug) {
+                return res.status(400).json({
+                    success:
+                        false,
+
+                    error:
+                        "Enter a Kick streamer."
+                });
+            }
+
+            const account =
+                await getAnyConnectedAccountForApi();
+
+            const channel =
+                await getChannelBySlug(
+                    account.access_token,
+                    requestedSlug
+                );
+
+            if (!channel) {
+                return res.status(404).json({
+                    success:
+                        false,
+
+                    error:
+                        "Kick streamer was not found."
+                });
+            }
+
+            let id;
+
+            try {
+                id =
+                    createStreamer(
+                        channel.slug ||
+                        requestedSlug
+                    );
+            }
+            catch (databaseError) {
+                if (
+                    String(
+                        databaseError.message ||
+                        ""
+                    ).includes(
+                        "UNIQUE constraint failed"
+                    )
+                ) {
+                    return res.status(409).json({
+                        success:
+                            false,
+
+                        error:
+                            "That streamer is already added."
+                    });
+                }
+
+                throw databaseError;
+            }
+
+            try {
+                await refreshNewStreamerStatus(
+                    getStreamerById(
+                        id
+                    )
+                );
+            }
+            catch (statusError) {
+                console.error(
+                    "Initial streamer status error:",
+                    statusError.response
+                        ? statusError.response.data
+                        : statusError.message
+                );
+            }
+
+            res.json({
+                success:
+                    true,
+
+                streamer:
+                    getStreamerById(
+                        id
+                    )
+            });
+        }
+        catch (error) {
+            console.error(
+                "Create streamer error:",
+                error.response
+                    ? error.response.data
+                    : error.message
+            );
+
+            res.status(
+                error.response
+                    ? error.response.status
+                    : 500
+            ).json({
+                success:
+                    false,
+
+                error:
+                    error.message ||
+                    "Could not add the streamer."
+            });
+        }
+    }
+);
+
+
+app.delete(
+    "/api/streamers/:id",
+    (req, res) => {
+        try {
+            const id =
+                Number(
+                    req.params.id
+                );
+
+            stopStreamerAutomationJob(id, "The streamer was deleted.");
+
+            const result =
+                deleteStreamer(
+                    id
+                );
+
+            if (
+                result.changes === 0
+            ) {
+                return res.status(404).json({
+                    success:
+                        false,
+
+                    error:
+                        "Streamer not found."
+                });
+            }
+
+            res.json({
+                success:
+                    true
+            });
+        }
+        catch (error) {
+            console.error(
+                "Delete streamer error:",
+                error
+            );
+
+            res.status(500).json({
+                success:
+                    false,
+
+                error:
+                    "Could not delete the streamer."
+            });
+        }
+    }
+);
+
+
+app.post(
+    "/api/streamers/distribute-accounts",
+    (req, res) => {
+        try {
+            const result =
+                distributeAccountsAcrossStreamers();
+
+            res.json({
+                success:
+                    true,
+
+                result,
+
+                streamers:
+                    getStreamers()
+            });
+        }
+        catch (error) {
+            res.status(400).json({
+                success:
+                    false,
+
+                error:
+                    error.message
+            });
+        }
+    }
+);
+
+
+app.get(
+    "/api/streamers/:id/comments",
+    (req, res) => {
+        try {
+            const id =
+                Number(
+                    req.params.id
+                );
+
+            res.json({
+                success:
+                    true,
+
+                comments:
+                    getStreamerComments(
+                        id
+                    )
+            });
+        }
+        catch (error) {
+            res.status(500).json({
+                success:
+                    false,
+
+                error:
+                    "Could not load comments."
+            });
+        }
+    }
+);
+
+
+app.post(
+    "/api/streamers/:id/comments",
+    (req, res) => {
+        try {
+            const id =
+                Number(
+                    req.params.id
+                );
+
+            const streamer =
+                getStreamerById(
+                    id
+                );
+
+            if (!streamer) {
+                return res.status(404).json({
+                    success:
+                        false,
+
+                    error:
+                        "Streamer not found."
+                });
+            }
+
+            let comments =
+                req.body.comments;
+
+            if (
+                typeof comments ===
+                "string"
+            ) {
+                comments =
+                    comments
+                        .split(/\r?\n/)
+                        .map(
+                            item =>
+                                item.trim()
+                        )
+                        .filter(Boolean);
+            }
+
+            if (
+                !Array.isArray(
+                    comments
+                )
+            ) {
+                comments = [];
+            }
+
+            comments =
+                comments
+                    .map(
+                        item =>
+                            String(item)
+                                .trim()
+                    )
+                    .filter(Boolean);
+
+            if (
+                comments.length === 0
+            ) {
+                return res.status(400).json({
+                    success:
+                        false,
+
+                    error:
+                        "Paste at least one comment."
+                });
+            }
+
+            if (
+                comments.length > 2000
+            ) {
+                return res.status(400).json({
+                    success:
+                        false,
+
+                    error:
+                        "Use at most 2000 comments per streamer."
+                });
+            }
+
+            if (
+                comments.some(
+                    comment =>
+                        comment.length > 500
+                )
+            ) {
+                return res.status(400).json({
+                    success:
+                        false,
+
+                    error:
+                        "Every comment must be 500 characters or less."
+                });
+            }
+
+            replaceStreamerComments(
+                id,
+                comments
+            );
+
+            res.json({
+                success:
+                    true,
+
+                count:
+                    comments.length
+            });
+        }
+        catch (error) {
+            console.error(
+                "Save streamer comments error:",
+                error
+            );
+
+            res.status(500).json({
+                success:
+                    false,
+
+                error:
+                    "Could not save streamer comments."
+            });
+        }
+    }
+);
+
+
+app.post(
+    "/api/streamers/:id/distribute-comments",
+    (req, res) => {
+        try {
+            const id =
+                Number(
+                    req.params.id
+                );
+
+            const distribution =
+                distributeStreamerComments(
+                    id
+                );
+
+            res.json({
+                success:
+                    true,
+
+                distribution
+            });
+        }
+        catch (error) {
+            res.status(400).json({
+                success:
+                    false,
+
+                error:
+                    error.message
+            });
+        }
+    }
+);
+
+
+app.get(
+    "/api/streamers/:id/distribution",
+    (req, res) => {
+        try {
+            const id =
+                Number(
+                    req.params.id
+                );
+
+            res.json({
+                success:
+                    true,
+
+                distribution:
+                    getStreamerDistribution(
+                        id
+                    )
+            });
+        }
+        catch (error) {
+            res.status(500).json({
+                success:
+                    false,
+
+                error:
+                    "Could not load comment distribution."
+            });
+        }
+    }
+);
+
+
+app.post(
+    "/api/streamers/refresh",
+    async (req, res) => {
+        const streamers =
+            getStreamers();
+
+        for (
+            const streamer
+            of streamers
+        ) {
+            try {
+                await refreshNewStreamerStatus(
+                    streamer
+                );
+            }
+            catch (error) {
+                console.error(
+                    `Streamer refresh error for ${streamer.slug}:`,
+                    error.response
+                        ? error.response.data
+                        : error.message
+                );
+            }
+        }
+
+        res.json({
+            success:
+                true,
+
+            streamers:
+                getStreamers()
+        });
+    }
+);
+
+app.get("/api/status", (req, res) => {
+    res.json({
+        success: true,
+        status: "online"
+    });
+});
+
+app.get("/api/accounts", (req, res) => {
+    try {
+        res.json({
+            success: true,
+            accounts: getAccounts()
+        });
+    } catch (error) {
+        console.error(
+            "Account list error:",
+            error
+        );
+
+        res.status(500).json({
+            success: false,
+            error: "Could not load accounts."
+        });
+    }
+});
+
+
+app.patch(
+    "/api/accounts/:id/profile",
+    (req, res) => {
+        try {
+            const id =
+                Number(
+                    req.params.id
+                );
+
+            if (
+                !Number.isInteger(id) ||
+                id <= 0
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    error:
+                        "Invalid account ID."
+                });
+            }
+
+            const account =
+                getAccountById(id);
+
+            if (!account) {
+                return res.status(404).json({
+                    success: false,
+                    error:
+                        "Account not found."
+                });
+            }
+
+            const label =
+                String(
+                    req.body.label || ""
+                ).trim();
+
+            if (
+                label.length > 40
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    error:
+                        "Account label can be at most 40 characters."
+                });
+            }
+
+            updateAccountLabel(
+                id,
+                label ||
+                    null
+            );
+
+            res.json({
+                success: true
+            });
+        }
+        catch (error) {
+            console.error(
+                "Account profile update error:",
+                error
+            );
+
+            res.status(500).json({
+                success: false,
+                error:
+                    "Could not update the account label."
+            });
+        }
+    }
+);
+
+app.delete("/api/accounts/:id", (req, res) => {
+    try {
+        const id =
+            Number(req.params.id);
+
+        if (
+            !Number.isInteger(id) ||
+            id <= 0
+        ) {
+            return res.status(400).json({
+                success: false,
+                error: "Invalid account ID."
+            });
+        }
+
+        if (
+            commenter.running &&
+            (
+                commenter.accountId === id ||
+                commenter.accountIds.includes(id)
+            )
+        ) {
+            return res.status(409).json({
+                success: false,
+                error:
+                    "Stop the commenter before removing the active account."
+            });
+        }
+
+        const result =
+            deleteAccount(id);
+
+        if (result.changes === 0) {
+            return res.status(404).json({
+                success: false,
+                error: "Account not found."
+            });
+        }
+
+        res.json({
+            success: true
+        });
+    } catch (error) {
+        console.error(
+            "Delete account error:",
+            error
+        );
+
+        res.status(500).json({
+            success: false,
+            error: "Could not remove account."
+        });
+    }
+});
+
+app.get(
+    "/auth/kick",
+    (req, res) => {
+        try {
+            const slotId =
+                Number(
+                    req.query.slotId ||
+                    0
+                );
+
+            if (
+                !Number.isInteger(
+                    slotId
+                ) ||
+                slotId <= 0
+            ) {
+                return res.redirect(
+                    "/?error=select_account_slot"
+                );
+            }
+
+            const slot =
+                getAccountSlotById(
+                    slotId
+                );
+
+            if (!slot) {
+                return res.redirect(
+                    "/?error=slot_not_found"
+                );
+            }
+
+            const credentials =
+                getSlotCredentials(
+                    slot
+                );
+
+            const state =
+                generateRandomString(32);
+
+            const {
+                codeVerifier,
+                codeChallenge
+            } = generatePKCE();
+
+            req.session.kickOAuth = {
+                state,
+                codeVerifier,
+
+                createdAt:
+                    Date.now(),
+
+                slotId:
+                    slotId
+            };
+
+            const authorizationUrl =
+                createAuthorizationUrl({
+                    clientId:
+                        credentials.clientId,
+
+                    redirectUri:
+                        credentials.redirectUri,
+
+                    state,
+
+                    codeChallenge
+                });
+
+            res.redirect(
+                authorizationUrl
+            );
+        }
+        catch (error) {
+            console.error(
+                "OAuth start error:",
+                error
+            );
+
+            res.redirect(
+                "/?error=oauth_start"
+            );
+        }
+    }
+);
+
+app.get(
+    "/auth/kick/callback",
+    async (req, res) => {
+        try {
+            const {
+                code,
+                state,
+                error
+            } = req.query;
+
+            if (error) {
+                return res.redirect(
+                    "/?error=authorization_denied"
+                );
+            }
+
+            if (!code || !state) {
+                return res.redirect(
+                    "/?error=missing_callback_data"
+                );
+            }
+
+            const oauthSession =
+                req.session.kickOAuth;
+
+            if (!oauthSession) {
+                return res.redirect(
+                    "/?error=session_expired"
+                );
+            }
+
+            if (
+                state !== oauthSession.state
+            ) {
+                delete req.session.kickOAuth;
+
+                return res.redirect(
+                    "/?error=invalid_state"
+                );
+            }
+
+            if (
+                Date.now() -
+                    oauthSession.createdAt >
+                10 * 60 * 1000
+            ) {
+                delete req.session.kickOAuth;
+
+                return res.redirect(
+                    "/?error=oauth_expired"
+                );
+            }
+
+            const slot =
+                getAccountSlotById(
+                    oauthSession.slotId
+                );
+
+            if (!slot) {
+                throw new Error(
+                    "The account slot used for OAuth no longer exists."
+                );
+            }
+
+            const credentials =
+                getSlotCredentials(
+                    slot
+                );
+
+            const token =
+                await exchangeCodeForToken({
+                    code,
+
+                    codeVerifier:
+                        oauthSession.codeVerifier,
+
+                    clientId:
+                        credentials.clientId,
+
+                    clientSecret:
+                        credentials.clientSecret,
+
+                    redirectUri:
+                        credentials.redirectUri
+                });
+
+            if (!token.access_token) {
+                throw new Error(
+                    "Kick did not return an access token."
+                );
+            }
+
+            const user =
+                await getCurrentUser(
+                    token.access_token
+                );
+
+            const expiresIn =
+                Number(
+                    token.expires_in || 0
+                );
+
+            const expiresAt =
+                expiresIn > 0
+                    ? Date.now() +
+                      expiresIn * 1000
+                    : null;
+
+            saveAccount({
+                kick_user_id:
+                    user.user_id,
+
+                name:
+                    user.name ||
+                    `Kick User ${user.user_id}`,
+
+                profile_picture:
+                    user.profile_picture ||
+                    null,
+
+                access_token:
+                    token.access_token,
+
+                refresh_token:
+                    token.refresh_token ||
+                    null,
+
+                token_type:
+                    token.token_type ||
+                    "Bearer",
+
+                scope:
+                    token.scope ||
+                    "",
+
+                expires_at:
+                    expiresAt
+            });
+
+            const savedAccount =
+                getAccountByKickUserId(
+                    user.user_id
+                );
+
+            if (
+                oauthSession.slotId
+            ) {
+                const existingSlot =
+                    getAccountSlotByAccountId(
+                        savedAccount.id
+                    );
+
+                if (
+                    existingSlot &&
+                    existingSlot.id !==
+                        oauthSession.slotId
+                ) {
+                    throw new Error(
+                        `This Kick account is already connected to "${existingSlot.label}".`
+                    );
+                }
+
+                connectAccountSlot(
+                    oauthSession.slotId,
+                    savedAccount.id
+                );
+            }
+
+            delete req.session.kickOAuth;
+
+            res.redirect(
+                "/?connected=1"
+            );
+        } catch (error) {
+            delete req.session.kickOAuth;
+
+            console.error(
+                "OAuth callback failed:",
+                error.response
+                    ? error.response.data
+                    : error.message
+            );
+
+            res.redirect(
+                "/?error=oauth_callback"
+            );
+        }
+    }
+);
+
+app.post(
+    "/api/send-test-message",
+    async (req, res) => {
+        try {
+            const accountId =
+                Number(
+                    req.body.accountId
+                );
+
+            const channelSlug =
+                normalizeChannelSlug(
+                    req.body.channel
+                );
+
+            const message =
+                String(
+                    req.body.message || ""
+                ).trim();
+
+            if (
+                !Number.isInteger(accountId) ||
+                accountId <= 0
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    error: "Select a Kick account."
+                });
+            }
+
+            if (!channelSlug) {
+                return res.status(400).json({
+                    success: false,
+                    error: "Enter a Kick channel."
+                });
+            }
+
+            if (
+                !message ||
+                message.length > 500
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    error:
+                        "Message must contain 1 to 500 characters."
+                });
+            }
+
+            let account =
+                getAccountById(accountId);
+
+            account =
+                await ensureFreshAccount(
+                    account
+                );
+
+            const channel =
+                await getChannelBySlug(
+                    account.access_token,
+                    channelSlug
+                );
+
+            if (!channel) {
+                return res.status(404).json({
+                    success: false,
+                    error:
+                        "Kick channel was not found."
+                });
+            }
+
+            await sendWithRefreshRetry(
+                account,
+                channel.broadcaster_user_id,
+                message
+            );
+
+            res.json({
+                success: true,
+                account: account.name,
+                channel:
+                    channel.slug || channelSlug
+            });
+        } catch (error) {
+            console.error(
+                "Test message error:",
+                error.response
+                    ? error.response.data
+                    : error.message
+            );
+
+            const status =
+                error.response
+                    ? error.response.status
+                    : 500;
+
+            res.status(status).json({
+                success: false,
+                error:
+                    status === 429
+                        ? "Kick rate limit reached. Wait before trying again."
+                        : "Unable to send the test message."
+            });
+        }
+    }
+);
+
+app.get(
+    "/api/commenter/status",
+    (req, res) => {
+        res.json({
+            success: true,
+            status: {
+                ...getPublicCommenterStatus(),
+                automationJobs: getPublicStreamerAutomationJobs()
+            }
+        });
+    }
+);
+
+app.get("/api/history", (req, res) => {
+    try {
+        res.json({ success: true, runs: getRunHistory(req.query.limit) });
+    }
+    catch (error) {
+        console.error("History list error:", error);
+        res.status(500).json({ success: false, error: "Could not load run history." });
+    }
+});
+
+app.get("/api/history/:id/messages", (req, res) => {
+    try {
+        const id = Number(req.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+            return res.status(400).json({ success: false, error: "Invalid run ID." });
+        }
+        res.json({ success: true, messages: getRunMessages(id) });
+    }
+    catch (error) {
+        console.error("History messages error:", error);
+        res.status(500).json({ success: false, error: "Could not load run messages." });
+    }
+});
+
+app.delete("/api/history", (req, res) => {
+    try {
+        if (commenter.running || commenter.armed) {
+            return res.status(409).json({
+                success: false,
+                error: "Disable auto-detect before clearing history."
+            });
+        }
+        clearRunHistory();
+        res.json({ success: true });
+    }
+    catch (error) {
+        console.error("Clear history error:", error);
+        res.status(500).json({ success: false, error: "Could not clear run history." });
+    }
+});
+
+app.post(
+    "/api/commenter/start",
+    async (req, res) => {
+        try {
+            if (commenter.running || commenter.armed) {
+                return res.status(409).json({
+                    success: false,
+                    error:
+                        "The commenter is already running."
+                });
+            }
+
+            const rawAccountIds = Array.isArray(req.body.accountIds)
+                ? req.body.accountIds
+                : [req.body.accountId];
+
+            const requestedAccountIds = [
+                ...new Set(rawAccountIds.map(id => Number(id)))
+            ];
+
+            const useAllConnected = requestedAccountIds.length > 1;
+
+            const channelSlug =
+                normalizeChannelSlug(
+                    req.body.channel
+                );
+
+            const mode =
+                req.body.mode === "sequential"
+                    ? "sequential"
+                    : "random";
+
+            const avoidRepeats =
+                req.body.avoidRepeats !== false;
+
+            const minDelay =
+                Number(
+                    req.body.minDelay
+                );
+
+            const maxDelay =
+                Number(
+                    req.body.maxDelay
+                );
+
+            const autoLive =
+                req.body.autoLive === true;
+
+            const offlineBufferSeconds =
+                Number(req.body.offlineBufferSeconds || 180);
+
+            let comments =
+                req.body.comments;
+
+            if (
+                typeof comments === "string"
+            ) {
+                comments =
+                    comments
+                        .split(/\r?\n/)
+                        .map(
+                            item =>
+                                item.trim()
+                        )
+                        .filter(Boolean);
+            }
+
+            if (!Array.isArray(comments)) {
+                comments = [];
+            }
+
+            comments =
+                comments
+                    .map(
+                        item =>
+                            String(item)
+                                .trim()
+                    )
+                    .filter(Boolean);
+
+            if (
+                requestedAccountIds.length === 0 ||
+                requestedAccountIds.some(
+                    id => !Number.isInteger(id) || id <= 0
+                )
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    error:
+                        "Select at least one connected Kick account."
+                });
+            }
+
+            if (!channelSlug) {
+                return res.status(400).json({
+                    success: false,
+                    error:
+                        "Enter a Kick channel."
+                });
+            }
+
+            if (comments.length === 0) {
+                return res.status(400).json({
+                    success: false,
+                    error:
+                        "Add at least one comment."
+                });
+            }
+
+            if (comments.length > 1000) {
+                return res.status(400).json({
+                    success: false,
+                    error:
+                        "Use at most 1000 comments in one run."
+                });
+            }
+
+            if (
+                comments.some(
+                    item =>
+                        item.length > 500
+                )
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    error:
+                        "Every comment must be 500 characters or less."
+                });
+            }
+
+            if (
+                !Number.isFinite(minDelay) ||
+                !Number.isFinite(maxDelay) ||
+                minDelay < 30 ||
+                maxDelay < minDelay ||
+                maxDelay > 3600
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    error:
+                        "Delay must be 30–3600 seconds, and maximum delay must be at least the minimum."
+                });
+            }
+
+            if (
+                autoLive &&
+                (
+                    !Number.isFinite(offlineBufferSeconds) ||
+                    offlineBufferSeconds < 30 ||
+                    offlineBufferSeconds > 1800
+                )
+            ) {
+                return res.status(400).json({
+                    success: false,
+                    error: "Offline buffer must be between 30 and 1800 seconds."
+                });
+            }
+
+            const accounts =
+                requestedAccountIds
+                    .map(id => getAccountById(id))
+                    .filter(Boolean);
+
+            if (accounts.length !== requestedAccountIds.length) {
+                return res.status(404).json({
+                    success: false,
+                    error:
+                        "Kick account was not found."
+                });
+            }
+
+            const usableAccountIds = new Set(
+                getConnectedAccountSlots()
+                    .filter(slot => slot.enabled)
+                    .map(slot => Number(slot.account_id))
+            );
+
+            if (requestedAccountIds.some(id => !usableAccountIds.has(id))) {
+                return res.status(400).json({
+                    success: false,
+                    error: "Every selected account must be connected and enabled."
+                });
+            }
+
+            const freshAccounts = [];
+
+            for (const selectedAccount of accounts) {
+                freshAccounts.push(
+                    await ensureFreshAccount(selectedAccount)
+                );
+            }
+
+            const account = freshAccounts[0];
+
+            const channel =
+                await getChannelBySlug(
+                    account.access_token,
+                    channelSlug
+                );
+
+            if (!channel) {
+                return res.status(404).json({
+                    success: false,
+                    error:
+                        "Kick channel was not found."
+                });
+            }
+
+            resetCommenterState();
+
+            commenter.armed = true;
+            commenter.autoLive = autoLive;
+            commenter.offlineBufferSeconds =
+                Math.floor(offlineBufferSeconds);
+
+            commenter.accountId =
+                useAllConnected ? null : account.id;
+
+            commenter.accountIds =
+                freshAccounts.map(item => Number(item.id));
+
+            commenter.accountIndex = 0;
+
+            commenter.accountName =
+                useAllConnected
+                    ? `${freshAccounts.length} selected accounts`
+                    : account.name;
+
+            commenter.channelSlug =
+                channel.slug ||
+                channelSlug;
+
+            commenter.broadcasterUserId =
+                channel.broadcaster_user_id;
+
+            commenter.comments =
+                comments;
+
+            commenter.mode =
+                mode;
+
+            commenter.avoidRepeats =
+                avoidRepeats;
+
+            commenter.minDelay =
+                Math.floor(minDelay);
+
+            commenter.maxDelay =
+                Math.floor(maxDelay);
+
+            commenter.startedAt =
+                Date.now();
+
+            if (autoLive) {
+                const livestream =
+                    await getLivestreamByBroadcasterId(
+                        account.access_token,
+                        commenter.broadcasterUserId
+                    );
+
+                commenter.streamLive = Boolean(livestream);
+                commenter.running = Boolean(livestream);
+                commenter.liveState = livestream ? "live" : "waiting";
+                commenter.offlineSince = livestream
+                    ? null
+                    : Date.now() - commenter.offlineBufferSeconds * 1000;
+            }
+            else {
+                commenter.running = true;
+                commenter.streamLive = null;
+                commenter.liveState = "manual";
+            }
+
+            commenter.runId =
+                createRun({
+                    accountId:
+                        useAllConnected ? null : account.id,
+
+                    accountName:
+                        commenter.accountName,
+
+                    accountLabel:
+                        account.custom_label ||
+                        null,
+
+                    channel:
+                        commenter.channelSlug,
+
+                    mode:
+                        commenter.mode,
+
+                    minDelay:
+                        commenter.minDelay,
+
+                    maxDelay:
+                        commenter.maxDelay,
+
+                    commentCount:
+                        commenter.comments.length
+                });
+
+            addLog(
+                commenter.running ? "info" : "warning",
+                commenter.running
+                    ? `Started with ${commenter.accountName} on ${commenter.channelSlug}.`
+                    : `@${commenter.channelSlug} is offline. Waiting for the stream to go live.`
+            );
+
+            if (commenter.running) {
+                scheduleNext(randomDelaySeconds());
+            }
+
+            res.json({
+                success: true,
+                status:
+                    getPublicCommenterStatus()
+            });
+        } catch (error) {
+            console.error(
+                "Commenter start error:",
+                error.response
+                    ? error.response.data
+                    : error.message
+            );
+
+            res.status(
+                error.response
+                    ? error.response.status
+                    : 500
+            ).json({
+                success: false,
+                error:
+                    "Could not start the commenter. Check the server terminal for details."
+            });
+        }
+    }
+);
+
+app.post(
+    "/api/commenter/stop",
+    (req, res) => {
+        if (commenter.running || commenter.armed) {
+            stopCommenter(
+                "Stopped by user."
+            );
+        }
+
+        res.json({
+            success: true,
+            status:
+                getPublicCommenterStatus()
+        });
+    }
+);
+
+setInterval(
+    checkCommenterLiveStatus,
+    15000
+).unref();
+
+setInterval(
+    checkAllStreamerAutomationJobs,
+    15000
+).unref();
+
+app.listen(PORT, () => {
+    console.log("");
+    console.log(
+        "======================================"
+    );
+    console.log(
+        "   KICK COMMENT MANAGER"
+    );
+    console.log(
+        "======================================"
+    );
+    console.log(
+        `Server: http://localhost:${PORT}`
+    );
+    console.log(
+        `Default callback: ${DEFAULT_REDIRECT_URI}`
+    );
+    console.log(
+        "======================================"
+    );
+    console.log("");
+});

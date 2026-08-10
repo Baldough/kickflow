@@ -1,0 +1,19 @@
+{
+  "name": "kick-comment-manager",
+  "version": "1.0.0",
+  "description": "Multi-account Kick chat commenter with OAuth login, round-robin scheduled sends, and presets.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "axios": "^1.19.0",
+    "better-sqlite3": "^13.0.3",
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1",
+    "express-session": "^1.19.0"
+  }
+}
