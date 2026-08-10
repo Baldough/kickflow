@@ -40,6 +40,11 @@ const commentCount =
 const modeSelect =
     document.getElementById("modeSelect");
 
+const distributionModeSelect = document.getElementById("distributionModeSelect");
+const burstSizeInput = document.getElementById("burstSizeInput");
+const burstGapInput = document.getElementById("burstGapInput");
+const commentDistributionPreview = document.getElementById("commentDistributionPreview");
+
 const avoidRepeats =
     document.getElementById("avoidRepeats");
 
@@ -135,6 +140,11 @@ const historyList =
 const historyCount =
     document.getElementById(
         "historyCount"
+    );
+
+const historyStreamerFilter =
+    document.getElementById(
+        "historyStreamerFilter"
     );
 
 const refreshHistoryButton =
@@ -437,6 +447,39 @@ function updateCommentCount() {
         `${count} comment${count === 1 ? "" : "s"}`;
 }
 
+function updateCommentDistributionPreview() {
+    const accountIds = getSelectedCommenterAccountIds();
+    const comments = getComments();
+    const distribution = distributionModeSelect.value;
+
+    document.querySelectorAll(".burst-setting").forEach(element => {
+        element.classList.toggle("muted-setting", distribution !== "burst");
+    });
+
+    if (accountIds.length === 0 || comments.length === 0) {
+        commentDistributionPreview.innerHTML = "<small>Select accounts and add comments to preview distribution.</small>";
+        return;
+    }
+
+    const names = accountIds.map(id => {
+        const slot = accountSlotsCache.find(item => Number(item.account_id) === Number(id));
+        return slot ? slot.label : `Account ${id}`;
+    });
+
+    if (distribution === "split") {
+        commentDistributionPreview.innerHTML = names.map((name, accountIndex) => {
+            const assigned = comments.filter((_, commentIndex) => commentIndex % names.length === accountIndex);
+            return `<div><strong>${escapeHtml(name)}</strong><span>${assigned.length} comments</span><small>${assigned.slice(0, 3).map(escapeHtml).join(" · ")}${assigned.length > 3 ? " …" : ""}</small></div>`;
+        }).join("");
+        return;
+    }
+
+    const description = distribution === "burst"
+        ? `${Math.max(1, Number(burstSizeInput.value) || 3)} comments per cycle with a ${Math.max(3, Number(burstGapInput.value) || 3)}s gap`
+        : "One comment per delay, rotating through selected accounts";
+    commentDistributionPreview.innerHTML = `<div><strong>${distribution === "burst" ? "Controlled burst" : "Account rotation"}</strong><span>${names.length} senders · ${comments.length} comments</span><small>${description}</small></div>`;
+}
+
 function saveForm() {
     localStorage.setItem(
         "kick_channel",
@@ -507,10 +550,7 @@ function restoreForm() {
 
 
 function defaultRedirectUri() {
-    return (
-        `${window.location.origin}` +
-        "/auth/kick/callback"
-    );
+    return "https://kickflow.lenaide.com/auth/kick/callback";
 }
 
 
@@ -1003,6 +1043,7 @@ function renderAccountSelect(
     });
     selectAllCommenterAccountsButton.disabled = false;
     updateCommenterSelectAllButton();
+    updateCommentDistributionPreview();
 }
 
 function getSelectedCommenterAccountIds() {
@@ -1029,9 +1070,14 @@ selectAllCommenterAccountsButton.addEventListener("click", () => {
     const selectAll = !options.every(option => option.selected);
     options.forEach(option => { option.selected = selectAll; });
     updateCommenterSelectAllButton();
+    updateCommentDistributionPreview();
 });
 
 accountSelect.addEventListener("change", updateCommenterSelectAllButton);
+accountSelect.addEventListener("change", updateCommentDistributionPreview);
+distributionModeSelect.addEventListener("change", updateCommentDistributionPreview);
+burstSizeInput.addEventListener("input", updateCommentDistributionPreview);
+burstGapInput.addEventListener("input", updateCommentDistributionPreview);
 
 
 function getFilteredAccountSlots() {
@@ -1397,12 +1443,14 @@ function renderAccountSlots() {
                                         `
                                         : slot.credentials_ready
                                             ? `
-                                                <button
+                                                <a
                                                     class="connect-kick-button"
-                                                    data-slot-id="${slot.id}"
+                                                    href="/auth/kick?slotId=${encodeURIComponent(slot.id)}"
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
                                                 >
                                                     Connect Kick
-                                                </button>
+                                                </a>
                                             `
                                             : `
                                                 <button
@@ -1495,22 +1543,6 @@ function renderAccountSlots() {
                                 slot
                             );
                         }
-                    }
-                );
-            }
-        );
-
-    accountsContainer
-        .querySelectorAll(
-            ".connect-kick-button"
-        )
-        .forEach(
-            button => {
-                button.addEventListener(
-                    "click",
-                    () => {
-                        window.location.href =
-                            `/auth/kick?slotId=${button.dataset.slotId}`;
                     }
                 );
             }
@@ -1735,6 +1767,9 @@ function renderStreamers() {
                         Array.isArray(lastStatus.automationJobs) &&
                         lastStatus.automationJobs.some(job => Number(job.streamerId) === Number(streamer.id))
                     );
+                const automationJob = lastStatus && Array.isArray(lastStatus.automationJobs)
+                    ? lastStatus.automationJobs.find(job => Number(job.streamerId) === Number(streamer.id))
+                    : null;
 
                 return `
                     <div class="streamer-row">
@@ -1838,8 +1873,8 @@ function renderStreamers() {
                             <button class="secondary-button edit-streamer-comments-button" data-streamer-id="${streamer.id}">
                                 Comments
                             </button>
-                            <button class="${automationActive ? "danger-button" : "primary-button"} auto-comment-streamer-button" data-streamer-id="${streamer.id}">
-                                ${automationActive ? "Disable auto-detect" : "Enable auto-detect"}
+                            <button class="${automationActive ? "danger-button" : "primary-button"} auto-comment-streamer-button" data-streamer-id="${streamer.id}" title="${escapeHtml(automationJob && automationJob.lastError ? automationJob.lastError : "")}">
+                                ${automationJob ? automationJobButtonLabel(automationJob) : "Enable auto-detect"}
                             </button>
                             <button class="remove-button delete-streamer-button" data-streamer-id="${streamer.id}">
                                 Delete
@@ -2094,6 +2129,7 @@ async function loadStreamers() {
             ? result.streamers
             : [];
         renderStreamerSelect();
+        renderHistoryStreamerFilter();
         renderStreamers();
     }
     catch (error) {
@@ -2104,6 +2140,19 @@ async function loadStreamers() {
             <option value="">Could not load saved streamers</option>
         `;
         showStreamerResult(error.message, "error");
+    }
+}
+
+function renderHistoryStreamerFilter() {
+    const previous = historyStreamerFilter.value;
+    historyStreamerFilter.innerHTML = `
+        <option value="">All streamers</option>
+        ${streamersCache.map(streamer => `
+            <option value="${streamer.id}">@${escapeHtml(streamer.slug)}</option>
+        `).join("")}
+    `;
+    if (streamersCache.some(streamer => String(streamer.id) === previous)) {
+        historyStreamerFilter.value = previous;
     }
 }
 
@@ -2444,6 +2493,9 @@ async function removeAccountSlot(
     channelInput,
     commentsInput,
     modeSelect,
+    distributionModeSelect,
+    burstSizeInput,
+    burstGapInput,
     avoidRepeats,
     minDelay,
     maxDelay
@@ -2452,6 +2504,7 @@ async function removeAccountSlot(
         "input",
         () => {
             updateCommentCount();
+            updateCommentDistributionPreview();
             saveForm();
         }
     );
@@ -2460,6 +2513,7 @@ async function removeAccountSlot(
         "change",
         () => {
             updateCommentCount();
+            updateCommentDistributionPreview();
             saveForm();
         }
     );
@@ -2660,6 +2714,16 @@ function formatCountdown(nextSendAt) {
     return `${seconds}s`;
 }
 
+function automationJobButtonLabel(job) {
+    if (job.lastError) return "Stop · Error";
+    if (job.liveState === "checking") return "Stop · Checking live";
+    if (job.liveState === "waiting") return "Stop · Waiting for live";
+    if (job.liveState === "buffering") return "Stop · Offline buffer";
+    if (job.running && job.nextSendAt) return `Stop · Next ${formatCountdown(job.nextSendAt)}`;
+    if (job.running) return "Stop · Starting comments";
+    return "Disable auto-detect";
+}
+
 async function readApiJson(response, featureName) {
     const contentType = response.headers.get("content-type") || "";
 
@@ -2691,7 +2755,7 @@ async function loadPresets() {
                     <div class="preset-main">
                         <div class="preset-name">${escapeHtml(preset.name)}</div>
                         <div class="preset-meta">
-                            ${preset.comments.length} comments · ${escapeHtml(preset.mode)} · ${Number(preset.min_delay)}-${Number(preset.max_delay)} sec
+                            ${preset.comments.length} comments · ${escapeHtml(preset.mode)} · ${escapeHtml(preset.distribution_mode || "rotate")} · ${Number(preset.min_delay)}-${Number(preset.max_delay)} sec
                         </div>
                     </div>
                     <div class="preset-actions">
@@ -2707,10 +2771,14 @@ async function loadPresets() {
                 if (!preset) return;
                 commentsInput.value = preset.comments.join("\n");
                 modeSelect.value = preset.mode;
+                distributionModeSelect.value = preset.distribution_mode || "rotate";
+                burstSizeInput.value = preset.burst_size || 3;
+                burstGapInput.value = preset.burst_gap_seconds || 3;
                 avoidRepeats.checked = preset.avoid_repeats;
                 minDelay.value = preset.min_delay;
                 maxDelay.value = preset.max_delay;
                 updateCommentCount();
+                updateCommentDistributionPreview();
                 document.querySelector('[data-target="commentingPage"]').click();
             });
         });
@@ -2745,6 +2813,9 @@ savePresetButton.addEventListener("click", async () => {
                 name: name.trim(),
                 comments,
                 mode: modeSelect.value,
+                distributionMode: distributionModeSelect.value,
+                burstSize: Number(burstSizeInput.value),
+                burstGapSeconds: Number(burstGapInput.value),
                 avoidRepeats: avoidRepeats.checked,
                 minDelay: Number(minDelay.value),
                 maxDelay: Number(maxDelay.value)
@@ -2763,7 +2834,10 @@ refreshPresetsButton.addEventListener("click", loadPresets);
 
 async function loadHistory() {
     try {
-        const response = await fetch("/api/history?limit=100", { cache: "no-store" });
+        const streamerId = Number(historyStreamerFilter.value || 0);
+        const query = new URLSearchParams({ limit: "100" });
+        if (streamerId > 0) query.set("streamerId", String(streamerId));
+        const response = await fetch(`/api/history?${query}`, { cache: "no-store" });
         const result = await response.json();
         if (!result.success) throw new Error(result.error);
 
@@ -2790,6 +2864,7 @@ async function loadHistory() {
                         </span>
                     </div>
                     <div class="history-meta">
+                        ${run.streamer_id ? `<strong>Streamer:</strong> @${escapeHtml(run.streamer_slug || run.channel || "Unknown")}` : "Manual commenter"} ·
                         ${escapeHtml(run.account_name || "Unknown account")} ·
                         ${new Date(Number(run.started_at)).toLocaleString()}
                     </div>
@@ -2845,6 +2920,7 @@ async function loadHistoryMessages(runId, channel) {
 }
 
 refreshHistoryButton.addEventListener("click", loadHistory);
+historyStreamerFilter.addEventListener("change", loadHistory);
 
 closeHistoryMessagesButton.addEventListener("click", () => {
     historyMessagesCard.classList.add("hidden-card");
@@ -2924,9 +3000,11 @@ function renderStatus(status) {
                 status.automationJobs.some(job => Number(job.streamerId) === Number(streamer.id))
             );
 
-            button.textContent = isActive
-                ? "Disable auto-detect"
-                : "Enable auto-detect";
+            const job = isActive
+                ? status.automationJobs.find(item => Number(item.streamerId) === Number(streamer.id))
+                : null;
+            button.textContent = job ? automationJobButtonLabel(job) : "Enable auto-detect";
+            button.title = job && job.lastError ? job.lastError : "";
             button.classList.toggle("primary-button", !isActive);
             button.classList.toggle("danger-button", isActive);
         });
@@ -3044,6 +3122,10 @@ loadPresets();
 loadStreamers();
 loadHistory();
 pollStatus();
+
+window.addEventListener("focus", () => {
+    loadAccounts();
+});
 
 setInterval(
     pollStatus,

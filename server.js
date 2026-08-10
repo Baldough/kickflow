@@ -21,6 +21,7 @@ const {
     addRunMessage,
     getRunHistory,
     getRunMessages,
+    getActivityLogs,
     clearRunHistory,
     getMonitors,
     getMonitorById,
@@ -80,7 +81,7 @@ const SESSION_SECRET =
 
 const DEFAULT_REDIRECT_URI =
     process.env.KICK_REDIRECT_URI ||
-    `http://localhost:${PORT}/auth/kick/callback`;
+    "https://kickflow.lenaide.com/auth/kick/callback";
 
 if (!SESSION_SECRET) {
     console.error(
@@ -107,7 +108,15 @@ app.use(
     })
 );
 
-app.use(express.static(path.join(__dirname, "public")));
+app.use(express.static(path.join(__dirname, "public"), {
+    setHeaders(res, filePath) {
+        if (filePath.endsWith(".html") || filePath.endsWith(".js")) {
+            res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+            res.setHeader("Pragma", "no-cache");
+            res.setHeader("Expires", "0");
+        }
+    }
+}));
 
 const commenter = {
     running: false,
@@ -974,35 +983,51 @@ function getPublicStreamerAutomationJobs() {
         accountCount: job.accountIds.length,
         sent: job.sent,
         errors: job.errors,
-        nextSendAt: job.nextSendAt
+        nextSendAt: job.nextSendAt,
+        lastSentAt: job.lastSentAt,
+        lastError: job.lastError
     }));
 }
 
 function stopStreamerAutomationJob(streamerId, reason = "Stopped by user.") {
     const job = streamerAutomationJobs.get(Number(streamerId));
     if (!job) return false;
+    const alreadyFailed = job.liveState === "error";
     if (job.timer) clearTimeout(job.timer);
     job.timer = null;
     job.running = false;
     job.armed = false;
     job.liveState = "stopped";
     job.nextSendAt = null;
+    if (!alreadyFailed) finishRun(job.runId, job.sent, job.errors, reason);
     streamerAutomationJobs.delete(Number(streamerId));
     console.log(`[Auto @${job.channelSlug}] ${reason}`);
     return true;
 }
 
 function pickStreamerAutomationComment(job) {
-    if (job.comments.length === 0) return "";
+    let commentPool = job.comments;
+    const accountPosition = job.accountIndex % job.accountIds.length;
+    if (job.distributionMode === "split") {
+        commentPool = job.comments.filter((_, commentIndex) =>
+            commentIndex % job.accountIds.length === accountPosition
+        );
+    }
+    if (commentPool.length === 0) return "";
     if (job.mode === "sequential") {
-        const message = job.comments[job.sequentialIndex % job.comments.length];
-        job.sequentialIndex += 1;
+        const indexKey = String(accountPosition);
+        const currentIndex = job.distributionMode === "split"
+            ? Number(job.accountSequentialIndexes[indexKey] || 0)
+            : job.sequentialIndex;
+        const message = commentPool[currentIndex % commentPool.length];
+        if (job.distributionMode === "split") job.accountSequentialIndexes[indexKey] = currentIndex + 1;
+        else job.sequentialIndex += 1;
         return message;
     }
-    if (job.comments.length === 1) return job.comments[0];
-    let message = job.comments[Math.floor(Math.random() * job.comments.length)];
+    if (commentPool.length === 1) return commentPool[0];
+    let message = commentPool[Math.floor(Math.random() * commentPool.length)];
     if (job.avoidRepeats && message === job.lastMessage) {
-        const alternatives = job.comments.filter(item => item !== job.lastMessage);
+        const alternatives = commentPool.filter(item => item !== job.lastMessage);
         if (alternatives.length) message = alternatives[Math.floor(Math.random() * alternatives.length)];
     }
     return message;
@@ -1013,6 +1038,18 @@ function scheduleStreamerAutomationJob(job, delaySeconds) {
     const delayMs = Math.max(1, Number(delaySeconds)) * 1000;
     job.nextSendAt = Date.now() + delayMs;
     job.timer = setTimeout(() => runStreamerAutomationJobOnce(job), delayMs);
+}
+
+function failStreamerAutomationJob(job, message) {
+    if (job.timer) clearTimeout(job.timer);
+    job.timer = null;
+    job.running = false;
+    job.armed = false;
+    job.liveState = "error";
+    job.nextSendAt = null;
+    job.lastError = message;
+    finishRun(job.runId, job.sent, job.errors, message);
+    console.error(`[Auto @${job.channelSlug}] ${message}`);
 }
 
 async function runStreamerAutomationJobOnce(job) {
@@ -1033,20 +1070,55 @@ async function runStreamerAutomationJobOnce(job) {
         await sendWithRefreshRetry(account, job.broadcasterUserId, message);
         job.sent += 1;
         job.lastMessage = message;
+        job.lastSentAt = Date.now();
+        job.lastError = null;
+        addRunMessage({
+            runId: job.runId,
+            accountId: account.id,
+            accountName: account.name,
+            channel: job.channelSlug,
+            message,
+            status: "sent",
+            errorText: null
+        });
+        updateRunCounts(job.runId, job.sent, job.errors);
         job.accountIndex = (job.accountIndex + 1) % job.accountIds.length;
         console.log(`[Auto @${job.channelSlug}] ${account.name}: ${message}`);
-        const delay = job.minDelay + Math.floor(Math.random() * (job.maxDelay - job.minDelay + 1));
-        scheduleStreamerAutomationJob(job, delay);
+        if (job.distributionMode === "burst" && job.burstRemaining > 1) {
+            job.burstRemaining -= 1;
+            scheduleStreamerAutomationJob(job, job.burstGapSeconds);
+        }
+        else {
+            job.burstRemaining = job.burstSize;
+            const delay = job.minDelay + Math.floor(Math.random() * (job.maxDelay - job.minDelay + 1));
+            scheduleStreamerAutomationJob(job, delay);
+        }
     }
     catch (error) {
         job.errors += 1;
         const status = error.response ? error.response.status : 0;
+        const errorMessage = error.response && error.response.data && error.response.data.message
+            ? String(error.response.data.message)
+            : String(error.message || "Unknown send error");
+        job.lastError = `Send failed: ${errorMessage}`;
+        job.burstRemaining = job.burstSize;
+        console.error(`[Auto @${job.channelSlug}] ${job.lastError}`);
+        addRunMessage({
+            runId: job.runId,
+            accountId: account.id,
+            accountName: account.name,
+            channel: job.channelSlug,
+            message,
+            status: "error",
+            errorText: errorMessage
+        });
+        updateRunCounts(job.runId, job.sent, job.errors);
         if ((status === 401 || status === 403) && job.accountIds.length > 1) {
             job.accountIds = job.accountIds.filter(id => id !== accountId);
             job.accountIndex %= job.accountIds.length;
         }
         else if (status === 401 || status === 403) {
-            stopStreamerAutomationJob(job.streamerId, "Its sender authorization failed.");
+            failStreamerAutomationJob(job, "Sender authorization failed. Reconnect the account and enable auto-detect again.");
             return;
         }
         scheduleStreamerAutomationJob(job, Math.max(status === 429 ? 60 : job.minDelay, job.minDelay));
@@ -1071,7 +1143,8 @@ async function checkAllStreamerAutomationJobs() {
                 job.offlineSince = null;
                 if (!job.running) {
                     job.running = true;
-                    scheduleStreamerAutomationJob(job, job.minDelay);
+                    job.lastError = null;
+                    scheduleStreamerAutomationJob(job, 1);
                 }
             }
             else {
@@ -1088,6 +1161,9 @@ async function checkAllStreamerAutomationJobs() {
         }
         catch (error) {
             job.errors += 1;
+            job.lastError = `Live check failed: ${error.message || "Unknown error"}`;
+            console.error(`[Auto @${job.channelSlug}] ${job.lastError}`);
+            updateRunCounts(job.runId, job.sent, job.errors);
         }
         finally {
             job.liveMonitorBusy = false;
@@ -1756,6 +1832,11 @@ app.post("/api/presets", (req, res) => {
             name,
             comments,
             mode: req.body.mode,
+            distribution_mode: ["rotate", "split", "burst"].includes(req.body.distributionMode)
+                ? req.body.distributionMode
+                : "rotate",
+            burst_size: Math.max(1, Math.min(10, Number(req.body.burstSize) || 3)),
+            burst_gap_seconds: Math.max(3, Math.min(30, Number(req.body.burstGapSeconds) || 3)),
             avoid_repeats: req.body.avoidRepeats !== false,
             min_delay: Math.max(30, Number(req.body.minDelay) || 30),
             max_delay: Math.max(30, Number(req.body.maxDelay) || 90)
@@ -1888,8 +1969,15 @@ app.post("/api/streamers/:id/auto-start", async (req, res) => {
             accountIndex: 0,
             comments: preset.comments,
             mode: preset.mode === "sequential" ? "sequential" : "random",
+            distributionMode: ["rotate", "split", "burst"].includes(preset.distribution_mode)
+                ? preset.distribution_mode
+                : "rotate",
+            burstSize: Math.max(1, Math.min(10, Number(preset.burst_size) || 3)),
+            burstGapSeconds: Math.max(3, Math.min(30, Number(preset.burst_gap_seconds) || 3)),
+            burstRemaining: Math.max(1, Math.min(10, Number(preset.burst_size) || 3)),
             avoidRepeats: preset.avoid_repeats !== false,
             sequentialIndex: 0,
+            accountSequentialIndexes: {},
             lastMessage: "",
             minDelay: Math.max(30, Number(preset.min_delay) || 30),
             maxDelay: Math.max(30, Number(preset.max_delay) || 90),
@@ -1903,8 +1991,27 @@ app.post("/api/streamers/:id/auto-start", async (req, res) => {
             timer: null,
             nextSendAt: null,
             sent: 0,
-            errors: 0
+            errors: 0,
+            lastSentAt: null,
+            lastError: null,
+            runId: null
         };
+        if (job.distributionMode === "split" && job.accountIds.length > job.comments.length) {
+            job.accountIds = job.accountIds.slice(0, job.comments.length);
+        }
+        job.runId = createRun({
+            streamerId,
+            accountId: freshAccounts.length === 1 ? freshAccounts[0].id : null,
+            accountName: freshAccounts.length === 1
+                ? freshAccounts[0].name
+                : `${freshAccounts.length} active senders`,
+            accountLabel: "Streamer auto-detect",
+            channel: job.channelSlug,
+            mode: `${job.mode}/${job.distributionMode}`,
+            minDelay: job.minDelay,
+            maxDelay: job.maxDelay,
+            commentCount: job.comments.length
+        });
         streamerAutomationJobs.set(streamerId, job);
         await checkAllStreamerAutomationJobs();
         res.json({ success: true, job: getPublicStreamerAutomationJobs().find(item => item.streamerId === streamerId) });
@@ -2937,7 +3044,10 @@ app.get(
 
 app.get("/api/history", (req, res) => {
     try {
-        res.json({ success: true, runs: getRunHistory(req.query.limit) });
+        res.json({
+            success: true,
+            runs: getRunHistory(req.query.limit, req.query.streamerId)
+        });
     }
     catch (error) {
         console.error("History list error:", error);
@@ -2959,12 +3069,31 @@ app.get("/api/history/:id/messages", (req, res) => {
     }
 });
 
+app.get("/api/logs", (req, res) => {
+    try {
+        res.json({
+            success: true,
+            logs: getActivityLogs(req.query.limit),
+            automationJobs: getPublicStreamerAutomationJobs(),
+            commenter: getPublicCommenterStatus()
+        });
+    }
+    catch (error) {
+        console.error("All logs error:", error);
+        res.status(500).json({ success: false, error: "Could not load activity logs." });
+    }
+});
+
 app.delete("/api/history", (req, res) => {
     try {
-        if (commenter.running || commenter.armed) {
+        if (
+            commenter.running ||
+            commenter.armed ||
+            streamerAutomationJobs.size > 0
+        ) {
             return res.status(409).json({
                 success: false,
-                error: "Disable auto-detect before clearing history."
+                error: "Stop the commenter and all streamer auto-detect jobs before clearing history."
             });
         }
         clearRunHistory();

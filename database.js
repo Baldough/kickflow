@@ -53,6 +53,9 @@ db.exec(`
         channel TEXT NOT NULL DEFAULT '',
         comments_json TEXT NOT NULL,
         mode TEXT NOT NULL DEFAULT 'random',
+        distribution_mode TEXT NOT NULL DEFAULT 'rotate',
+        burst_size INTEGER NOT NULL DEFAULT 3,
+        burst_gap_seconds INTEGER NOT NULL DEFAULT 3,
         avoid_repeats INTEGER NOT NULL DEFAULT 1,
         min_delay INTEGER NOT NULL DEFAULT 30,
         max_delay INTEGER NOT NULL DEFAULT 90,
@@ -62,6 +65,7 @@ db.exec(`
 
     CREATE TABLE IF NOT EXISTS comment_runs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
+        streamer_id INTEGER,
         account_id INTEGER,
         account_name TEXT NOT NULL,
         account_label TEXT,
@@ -285,6 +289,29 @@ if (!hasColumn("streamer_accounts", "is_active_sender")) {
             WHERE streamers.id = streamer_accounts.streamer_id
         )
     `);
+}
+
+if (!hasColumn("comment_runs", "streamer_id")) {
+    db.exec(`ALTER TABLE comment_runs ADD COLUMN streamer_id INTEGER`);
+    db.exec(`
+        UPDATE comment_runs
+        SET streamer_id = (
+            SELECT id FROM streamers
+            WHERE streamers.slug = comment_runs.channel
+            LIMIT 1
+        )
+        WHERE streamer_id IS NULL
+    `);
+}
+
+if (!hasColumn("presets", "distribution_mode")) {
+    db.exec(`ALTER TABLE presets ADD COLUMN distribution_mode TEXT NOT NULL DEFAULT 'rotate'`);
+}
+if (!hasColumn("presets", "burst_size")) {
+    db.exec(`ALTER TABLE presets ADD COLUMN burst_size INTEGER NOT NULL DEFAULT 3`);
+}
+if (!hasColumn("presets", "burst_gap_seconds")) {
+    db.exec(`ALTER TABLE presets ADD COLUMN burst_gap_seconds INTEGER NOT NULL DEFAULT 3`);
 }
 
 if (!hasColumn("streamers", "preset_id")) {
@@ -774,6 +801,9 @@ function getPresets() {
             p.channel,
             p.comments_json,
             p.mode,
+            p.distribution_mode,
+            p.burst_size,
+            p.burst_gap_seconds,
             p.avoid_repeats,
             p.min_delay,
             p.max_delay,
@@ -824,6 +854,9 @@ function savePreset(
             channel,
             comments_json,
             mode,
+            distribution_mode,
+            burst_size,
+            burst_gap_seconds,
             avoid_repeats,
             min_delay,
             max_delay,
@@ -831,7 +864,7 @@ function savePreset(
             updated_at
         )
         VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
         )
         ON CONFLICT(name)
         DO UPDATE SET
@@ -839,6 +872,9 @@ function savePreset(
             channel = excluded.channel,
             comments_json = excluded.comments_json,
             mode = excluded.mode,
+            distribution_mode = excluded.distribution_mode,
+            burst_size = excluded.burst_size,
+            burst_gap_seconds = excluded.burst_gap_seconds,
             avoid_repeats = excluded.avoid_repeats,
             min_delay = excluded.min_delay,
             max_delay = excluded.max_delay,
@@ -859,6 +895,12 @@ function savePreset(
 
         preset.mode ||
             "random",
+
+        preset.distribution_mode || "rotate",
+
+        Math.max(1, Math.min(10, Number(preset.burst_size) || 3)),
+
+        Math.max(3, Math.min(30, Number(preset.burst_gap_seconds) || 3)),
 
         preset.avoid_repeats
             ? 1
@@ -899,6 +941,7 @@ RUN HISTORY
 */
 
 function createRun({
+    streamerId,
     accountId,
     accountName,
     accountLabel,
@@ -911,6 +954,7 @@ function createRun({
     const result =
         db.prepare(`
             INSERT INTO comment_runs (
+                streamer_id,
                 account_id,
                 account_name,
                 account_label,
@@ -924,9 +968,11 @@ function createRun({
                 started_at
             )
             VALUES (
-                ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?
             )
         `).run(
+            streamerId || null,
+
             accountId ||
                 null,
 
@@ -1037,7 +1083,8 @@ function addRunMessage({
 }
 
 function getRunHistory(
-    limit = 50
+    limit = 50,
+    streamerId = null
 ) {
     const safeLimit =
         Math.max(
@@ -1049,16 +1096,25 @@ function getRunHistory(
             )
         );
 
+    const selectedStreamerId = Number(streamerId);
+    if (Number.isInteger(selectedStreamerId) && selectedStreamerId > 0) {
+        return db.prepare(`
+            SELECT cr.*, st.slug AS streamer_slug
+            FROM comment_runs cr
+            LEFT JOIN streamers st ON st.id = cr.streamer_id
+            WHERE cr.streamer_id = ?
+            ORDER BY cr.started_at DESC, cr.id DESC
+            LIMIT ?
+        `).all(selectedStreamerId, safeLimit);
+    }
+
     return db.prepare(`
-        SELECT *
-        FROM comment_runs
-        ORDER BY
-            started_at DESC,
-            id DESC
+        SELECT cr.*, st.slug AS streamer_slug
+        FROM comment_runs cr
+        LEFT JOIN streamers st ON st.id = cr.streamer_id
+        ORDER BY cr.started_at DESC, cr.id DESC
         LIMIT ?
-    `).all(
-        safeLimit
-    );
+    `).all(safeLimit);
 }
 
 function getRunMessages(
@@ -1074,6 +1130,22 @@ function getRunMessages(
     `).all(
         runId
     );
+}
+
+function getActivityLogs(limit = 500) {
+    const safeLimit = Math.max(1, Math.min(2000, Number(limit) || 500));
+    return db.prepare(`
+        SELECT
+            cm.*,
+            cr.streamer_id,
+            cr.id AS history_run_id,
+            COALESCE(st.slug, cr.channel) AS streamer_slug
+        FROM comment_messages cm
+        INNER JOIN comment_runs cr ON cr.id = cm.run_id
+        LEFT JOIN streamers st ON st.id = cr.streamer_id
+        ORDER BY cm.created_at DESC, cm.id DESC
+        LIMIT ?
+    `).all(safeLimit);
 }
 
 function clearRunHistory() {
@@ -2154,6 +2226,7 @@ module.exports = {
     addRunMessage,
     getRunHistory,
     getRunMessages,
+    getActivityLogs,
     clearRunHistory,
 
     getMonitors,

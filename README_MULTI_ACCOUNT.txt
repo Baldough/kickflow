@@ -28,6 +28,28 @@ Each streamer has an independent live monitor, delay timer, account rotation,
 and comment preset. Disable auto-detect on one streamer to stop only that job,
 or use Emergency stop to disarm every streamer job at once.
 
+When a monitored streamer becomes live, the first comment is queued promptly.
+The streamer button then shows the next-send countdown. If a live check or send
+fails, the button shows an error state and its tooltip contains the reason.
+
+PER-STREAMER HISTORY
+--------------------
+Every streamer auto-detect job creates its own persistent run. Successful and
+failed comment attempts record the exact sender account and message. Use the
+streamer filter on the History tab to inspect one streamer's runs, or choose
+All streamers to see both automatic and manual commenter history.
+
+COMMENT DISTRIBUTION MODES
+--------------------------
+The Commenting tab is now the preset configuration workspace; its manual
+START/STOP controls remain removed from the interface.
+
+- Rotate accounts: one shared comment list, rotating sender accounts.
+- Split comments: assigns stable per-account subsets and previews each queue.
+- Controlled burst: sends 1-10 comments per cycle, rotating senders, with a
+  configurable 3-30 second gap inside the burst. The normal delay range still
+  applies between burst cycles.
+
 SENDING MODEL
 -------------
 Selected accounts are used in round-robin order. One comment is sent after

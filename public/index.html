@@ -8,6 +8,7 @@
     >
     <title>Kick Comment Manager</title>
     <meta name="theme-color" content="#090b09">
+    <link rel="icon" href="favicon.png?v=2" type="image/png">
     <link rel="stylesheet" href="style.css?v=20260810-11">
 </head>
 
@@ -62,6 +63,10 @@
                 History
             </button>
         </nav>
+
+        <a class="all-logs-button" href="logs.html" target="_blank" rel="noopener noreferrer">
+            All logs <span>↗</span>
+        </a>
 
         <div class="sidebar-footer">
             <span class="sidebar-status-dot"></span>
@@ -331,7 +336,7 @@
                             type="text"
                             autocomplete="off"
                             spellcheck="false"
-                            placeholder="http://localhost:3000/auth/kick/callback"
+                            placeholder="https://kickflow.lenaide.com/auth/kick/callback"
                         >
 
                         <small class="credential-help">
@@ -462,7 +467,7 @@
                         <div class="two-columns">
 
                             <div class="field">
-                                <label>Mode</label>
+                                <label>Comment order</label>
 
                                 <select id="modeSelect">
                                     <option value="random">
@@ -493,6 +498,35 @@
                             </div>
 
                         </div>
+
+                        <div class="three-columns commenting-distribution-settings">
+                            <div class="field">
+                                <label>Distribution</label>
+                                <select id="distributionModeSelect">
+                                    <option value="rotate">Rotate accounts</option>
+                                    <option value="split">Split comments by account</option>
+                                    <option value="burst">Controlled burst</option>
+                                </select>
+                                <small class="field-help">Rotate shares one list. Split gives each sender its own subset.</small>
+                            </div>
+
+                            <div class="field burst-setting">
+                                <label>Burst size</label>
+                                <input id="burstSizeInput" type="number" min="1" max="10" value="3">
+                                <small class="field-help">Comments sent in each burst cycle.</small>
+                            </div>
+
+                            <div class="field burst-setting">
+                                <label>Burst gap</label>
+                                <div class="input-with-unit">
+                                    <input id="burstGapInput" type="number" min="3" max="30" value="3">
+                                    <span>sec</span>
+                                </div>
+                                <small class="field-help">Delay between burst comments.</small>
+                            </div>
+                        </div>
+
+                        <div id="commentDistributionPreview" class="distribution-preview compact-distribution-preview"></div>
 
 
                         <div class="two-columns">
@@ -759,6 +793,10 @@
                 </div>
 
                 <div class="header-actions">
+
+                    <select id="historyStreamerFilter" aria-label="Filter history by streamer">
+                        <option value="">All streamers</option>
+                    </select>
 
                     <button
                         id="emergencyStopButton"
@@ -1053,7 +1091,7 @@
 
 </div>
 
-<script src="app.js?v=20260810-11"></script>
+<script src="app.js?v=20260810-17"></script>
 
 </body>
 </html>

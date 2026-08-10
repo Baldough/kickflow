@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>All Logs · Kick Comment Manager</title>
+    <meta name="theme-color" content="#090b09">
+    <link rel="icon" href="favicon.png?v=2" type="image/png">
+    <link rel="stylesheet" href="style.css?v=20260810-17">
+</head>
+<body class="logs-page-body">
+    <main class="logs-page">
+        <header>
+            <div>
+                <h2>All Activity Logs</h2>
+                <p>Sent and failed comments across every streamer and account.</p>
+            </div>
+            <div class="header-actions">
+                <span id="logsLiveState" class="status-pill running">LIVE</span>
+                <button id="refreshAllLogsButton" class="secondary-button" type="button">Refresh</button>
+            </div>
+        </header>
+
+        <section id="activeLogJobs" class="logs-active-jobs"></section>
+
+        <section class="card">
+            <div class="logs-toolbar">
+                <input id="logsSearchInput" type="search" placeholder="Search streamer, account, comment, or error">
+                <select id="logsStreamerFilter"><option value="">All streamers</option></select>
+                <select id="logsStatusFilter">
+                    <option value="">All results</option>
+                    <option value="sent">Sent</option>
+                    <option value="error">Errors</option>
+                </select>
+                <span id="allLogsCount" class="badge">0</span>
+            </div>
+            <div id="allLogsList" class="all-logs-list"><div class="loading">Loading logs...</div></div>
+        </section>
+    </main>
+    <script src="logs.js?v=20260810-17"></script>
+</body>
+</html>

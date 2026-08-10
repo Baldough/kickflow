@@ -58,7 +58,7 @@ The Redirect URI saved for an account must exactly match the
 Redirect URI configured for that account's Kick Developer App.
 
 Default:
-http://localhost:3000/auth/kick/callback
+https://kickflow.lenaide.com/auth/kick/callback
 
 EXISTING STEP 9 ACCOUNTS
 ------------------------
@@ -84,7 +84,7 @@ SESSION_SECRET=...
 PORT=3000
 
 Optional:
-KICK_REDIRECT_URI=http://localhost:3000/auth/kick/callback
+KICK_REDIRECT_URI=https://kickflow.lenaide.com/auth/kick/callback
 
 INSTALL
 -------
