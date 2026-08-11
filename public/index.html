@@ -8,8 +8,9 @@
     >
     <title>Kick Comment Manager</title>
     <meta name="theme-color" content="#090b09">
-    <link rel="icon" href="favicon.png?v=2" type="image/png">
-    <link rel="stylesheet" href="style.css?v=20260810-11">
+    <link rel="icon" href="kickflow-icon.png?v=1" type="image/png">
+    <link rel="apple-touch-icon" href="kickflow-icon.png?v=1">
+    <link rel="stylesheet" href="style.css?v=20260812-release1">
 </head>
 
 <body>
@@ -19,60 +20,74 @@
     <aside class="sidebar">
 
         <div class="logo">
-            <div class="logo-icon">K</div>
+            <img class="logo-icon" src="kickflow-icon.png?v=1" alt="KickFlow">
 
             <div>
-                <h1>KICK</h1>
-                <span>Comment Manager</span>
+                <h1>KickFlow</h1>
+                <span>Comment workspace</span>
             </div>
         </div>
 
-        <nav>
+        <nav aria-label="Main navigation">
+            <span class="nav-section-label">Set up</span>
             <button
                 class="nav-item active"
                 data-target="accountsPage"
+                type="button"
+                aria-current="page"
             >
-                Accounts
+                <span class="nav-icon" aria-hidden="true">01</span>
+                <span class="nav-copy"><strong>Accounts</strong><small>Connect senders</small></span>
             </button>
 
             <button
                 class="nav-item"
                 data-target="commentingPage"
+                type="button"
             >
-                Commenting
+                <span class="nav-icon" aria-hidden="true">02</span>
+                <span class="nav-copy"><strong>Comment presets</strong><small>Build message sets</small></span>
             </button>
 
             <button
                 class="nav-item"
-                data-target="presetsPage"
+                data-target="simulationPage"
+                type="button"
             >
-                Presets
+                <span class="nav-icon" aria-hidden="true">03</span>
+                <span class="nav-copy"><strong>Test setup</strong><small>Preview delivery</small></span>
             </button>
+
+            <span class="nav-section-label">Operate</span>
 
             <button
                 class="nav-item"
                 data-target="streamersPage"
+                type="button"
             >
-                Streamers
+                <span class="nav-icon" aria-hidden="true">04</span>
+                <span class="nav-copy"><strong>Streamers</strong><small>Run automation</small></span>
             </button>
 
             <button
                 class="nav-item"
                 data-target="historyPage"
+                type="button"
             >
-                History
+                <span class="nav-icon" aria-hidden="true">05</span>
+                <span class="nav-copy"><strong>Activity</strong><small>Review runs</small></span>
             </button>
+            <a class="all-logs-button" href="logs.html" target="_blank" rel="noopener noreferrer">
+                <span class="nav-icon" aria-hidden="true">↗</span>
+                <span class="nav-copy"><strong>Detailed logs</strong><small>Open full records</small></span>
+            </a>
         </nav>
-
-        <a class="all-logs-button" href="logs.html" target="_blank" rel="noopener noreferrer">
-            All logs <span>↗</span>
-        </a>
 
         <div class="sidebar-footer">
             <span class="sidebar-status-dot"></span>
             <div>
-                <strong>Local workspace</strong>
-                <span>Private &amp; secure</span>
+                <strong id="signedInUsername">Signed in</strong>
+                <button id="logoutButton" class="sidebar-logout" type="button">Log out</button>
             </div>
         </div>
 
@@ -234,7 +249,10 @@
 
             <section
                 id="accountEditorPanel"
-                class="card account-editor-panel hidden-card"
+                class="card account-editor-panel compact-modal hidden-card"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="accountEditorTitle"
             >
 
                 <div class="card-header">
@@ -391,33 +409,49 @@
 
             <header>
                 <div>
-                    <h2>Auto Commenting</h2>
+                    <h2>Comment presets</h2>
                     <p>
-                        Run one or more authorized accounts with your comment list.
+                        Create comment lists and manage their saved presets.
                     </p>
                 </div>
 
-                <div
-                    id="runningPill"
-                    class="status-pill stopped"
-                >
-                    STOPPED
+                <div class="page-header-actions">
+                    <button id="newPresetButton" class="primary-button" type="button">+ New preset</button>
+                    <div id="runningPill" class="status-pill stopped">
+                        STOPPED
+                    </div>
                 </div>
             </header>
 
 
             <div class="comment-grid">
 
-                <section class="card">
+                <section
+                    id="presetEditorPanel"
+                    class="card compact-modal compact-modal-wide hidden-card"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="presetEditorTitle"
+                >
 
                     <div class="card-header">
                         <div>
-                            <h3>Comment Library</h3>
+                            <h3 id="presetEditorTitle">Comment preset</h3>
                             <p>Create reusable comment presets for streamer automation.</p>
                         </div>
+                        <button id="closePresetEditorButton" class="secondary-button" type="button">Close</button>
                     </div>
 
                     <div class="form-body">
+
+                        <div class="field">
+                            <label>Preset category</label>
+                            <select id="presetTypeSelect">
+                                <option value="regular">Regular comments</option>
+                                <option value="burst">Burst-only comments</option>
+                            </select>
+                            <small class="field-help">Burst-only presets appear only in the Streamers tab's Burst preset selector.</small>
+                        </div>
 
                         <div class="field">
                             <div class="label-row">
@@ -505,15 +539,15 @@
                                 <select id="distributionModeSelect">
                                     <option value="rotate">Rotate accounts</option>
                                     <option value="split">Split comments by account</option>
-                                    <option value="burst">Controlled burst</option>
+                                    <option value="burst">Account-by-account burst</option>
                                 </select>
-                                <small class="field-help">Rotate shares one list. Split gives each sender its own subset.</small>
+                                <small class="field-help">Burst lets one account send a random group, then rotates to the next account.</small>
                             </div>
 
                             <div class="field burst-setting">
                                 <label>Burst size</label>
                                 <input id="burstSizeInput" type="number" min="1" max="10" value="3">
-                                <small class="field-help">Comments sent in each burst cycle.</small>
+                                <small class="field-help">Random comments sent by one account before rotating. Repeats are allowed.</small>
                             </div>
 
                             <div class="field burst-setting">
@@ -529,7 +563,7 @@
                         <div id="commentDistributionPreview" class="distribution-preview compact-distribution-preview"></div>
 
 
-                        <div class="two-columns">
+                        <div class="two-columns" hidden>
 
                             <div class="field">
                                 <label>Minimum Delay</label>
@@ -538,9 +572,9 @@
                                     <input
                                         id="minDelay"
                                         type="number"
-                                        min="30"
+                                        min="5"
                                         max="3600"
-                                        value="30"
+                                        value="5"
                                     >
 
                                     <span>sec</span>
@@ -555,9 +589,9 @@
                                     <input
                                         id="maxDelay"
                                         type="number"
-                                        min="30"
+                                        min="5"
                                         max="3600"
-                                        value="90"
+                                        value="5"
                                     >
 
                                     <span>sec</span>
@@ -571,7 +605,7 @@
                         <div id="offlineBufferField" class="hidden-card"></div>
 
 
-                        <div class="utility-row">
+                        <div class="utility-row" hidden>
 
                             <button
                                 id="importCommentsButton"
@@ -587,14 +621,6 @@
                                 type="button"
                             >
                                 Export .txt
-                            </button>
-
-                            <button
-                                id="savePresetButton"
-                                class="secondary-button"
-                                type="button"
-                            >
-                                Save Preset
                             </button>
 
                             <input
@@ -632,12 +658,32 @@
                             class="send-result hidden"
                         ></div>
 
+                        <div class="preset-editor-footer">
+                            <button id="savePresetButton" class="primary-button" type="button">Save Preset</button>
+                        </div>
+
                     </div>
 
                 </section>
 
 
                 <div class="right-column">
+
+                    <section class="card presets-card">
+                        <div class="card-header">
+                            <div>
+                                <h3>Saved Presets</h3>
+                                <p>Edit or load a reusable comment configuration.</p>
+                            </div>
+                            <div class="preset-header-actions">
+                                <span id="presetCount" class="badge">0</span>
+                                <button id="refreshPresetsButton" class="secondary-button" type="button">Refresh</button>
+                            </div>
+                        </div>
+                        <div id="presetsList" class="presets-list">
+                            <div class="loading">Loading presets...</div>
+                        </div>
+                    </section>
 
                     <section class="stats">
 
@@ -719,62 +765,70 @@
         </section>
 
 
-        <section
-            id="presetsPage"
-            class="page"
-        >
-
+        <section id="simulationPage" class="page">
             <header>
                 <div>
-                    <h2>Comment Presets</h2>
-                    <p>
-                        Save reusable channel and comment-list configurations.
-                    </p>
+                    <h2>Test your setup</h2>
+                    <p>Test a saved preset with virtual accounts. No comments are sent to Kick.</p>
                 </div>
-
-                <button
-                    id="refreshPresetsButton"
-                    class="secondary-button"
-                >
-                    Refresh
-                </button>
+                <div id="simulationStatus" class="status-pill stopped">READY</div>
             </header>
 
-
-            <section class="card">
-
-                <div class="card-header">
-                    <div>
-                        <h3>Saved Presets</h3>
-                        <p>
-                            Load a preset into the Commenting page.
-                        </p>
+            <div class="simulation-grid">
+                <section class="card">
+                    <div class="card-header">
+                        <div>
+                            <h3>Test Configuration</h3>
+                            <p>Choose a preset and simulation size.</p>
+                        </div>
                     </div>
-
-                    <span
-                        id="presetCount"
-                        class="badge"
-                    >
-                        0
-                    </span>
-                </div>
-
-                <div
-                    id="presetsList"
-                    class="presets-list"
-                >
-                    <div class="loading">
-                        Loading presets...
+                    <div class="form-body">
+                        <div class="field">
+                            <label>Saved preset</label>
+                            <input id="simulationPresetSelect" type="hidden" value="">
+                            <button id="simulationPresetPickerButton" class="selection-dialog-trigger" type="button">
+                                <span>Loading presets...</span><b aria-hidden="true">Choose</b>
+                            </button>
+                        </div>
+                        <div class="two-columns">
+                            <div class="field">
+                                <label>Virtual accounts</label>
+                                <input id="simulationAccountCount" type="number" min="1" max="50" value="3">
+                            </div>
+                            <div class="field">
+                                <label>Test duration</label>
+                                <div class="input-with-unit">
+                                    <input id="simulationDuration" type="number" min="10" max="3600" value="120">
+                                    <span>sec</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div id="simulationConfigPreview" class="simulation-config-preview"></div>
+                        <div class="button-row simulation-actions">
+                            <button id="startSimulationButton" class="primary-button large-button" type="button">▶ RUN TEST</button>
+                            <button id="stopSimulationButton" class="danger-button large-button" type="button" disabled>■ STOP</button>
+                        </div>
                     </div>
-                </div>
+                </section>
 
-            </section>
-
+                <section class="card">
+                    <div class="card-header">
+                        <div>
+                            <h3>Simulated Activity</h3>
+                            <p>Runs at accelerated speed and never contacts Kick.</p>
+                        </div>
+                        <span id="simulationClock" class="badge">0s</span>
+                    </div>
+                    <div class="simulation-stats">
+                        <div><span>Comments</span><strong id="simulationSentCount">0</strong></div>
+                        <div><span>Accounts used</span><strong id="simulationAccountsUsed">0</strong></div>
+                    </div>
+                    <div id="simulationLog" class="simulation-log">
+                        <div class="empty">Run a simulation to preview this configuration.</div>
+                    </div>
+                </section>
+            </div>
         </section>
-
-
-
-
 
 
         <section
@@ -794,9 +848,14 @@
 
                 <div class="header-actions">
 
-                    <select id="historyStreamerFilter" aria-label="Filter history by streamer">
+                    <select id="streamerViewFilter" aria-label="Choose streamer">
                         <option value="">All streamers</option>
                     </select>
+
+                    <button id="liveStreamersOnlyButton" class="secondary-button live-now-filter" type="button" aria-pressed="false">
+                        <span class="live-now-dot" aria-hidden="true"></span>
+                        Live now
+                    </button>
 
                     <button
                         id="emergencyStopButton"
@@ -887,12 +946,21 @@
                     </div>
                 </div>
 
+                <div id="streamerPagination" class="streamer-pagination hidden-card">
+                    <button id="previousStreamerPageButton" class="secondary-button" type="button">Previous</button>
+                    <span id="streamerPageLabel">Page 1 of 1</span>
+                    <button id="nextStreamerPageButton" class="secondary-button" type="button">Next</button>
+                </div>
+
             </section>
 
 
             <section
                 id="streamerCommentsPanel"
-                class="card streamer-panel hidden-card"
+                class="card streamer-panel compact-modal hidden-card"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="streamerCommentsTitle"
             >
 
                 <div class="card-header">
@@ -949,7 +1017,10 @@
 
             <section
                 id="distributionPanel"
-                class="card streamer-panel hidden-card"
+                class="card streamer-panel compact-modal compact-modal-wide hidden-card"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="distributionTitle"
             >
 
                 <div class="card-header">
@@ -991,7 +1062,7 @@
             <header>
 
                 <div>
-                    <h2>Run History</h2>
+                    <h2>Activity history</h2>
 
                     <p>
                         Persistent history of commenter runs and message results.
@@ -999,6 +1070,10 @@
                 </div>
 
                 <div class="header-actions">
+
+                    <select id="historyStreamerFilter" aria-label="Choose streamer">
+                        <option value="">All streamers</option>
+                    </select>
 
                     <button
                         id="refreshHistoryButton"
@@ -1054,7 +1129,10 @@
 
             <section
                 id="historyMessagesCard"
-                class="card history-messages-card hidden-card"
+                class="card history-messages-card compact-modal compact-modal-wide hidden-card"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="historyMessagesTitle"
             >
 
                 <div class="card-header">
@@ -1091,7 +1169,33 @@
 
 </div>
 
-<script src="app.js?v=20260810-18"></script>
+<section id="quickDialogPanel" class="card compact-modal quick-dialog hidden-card" role="dialog" aria-modal="true" aria-labelledby="quickDialogTitle">
+    <div class="card-header">
+        <div>
+            <h3 id="quickDialogTitle">Choose an option</h3>
+            <p id="quickDialogDescription"></p>
+        </div>
+        <button id="quickDialogCloseButton" class="secondary-button" type="button">Close</button>
+    </div>
+    <div id="quickDialogInputWrap" class="form-body hidden-card">
+        <div class="field">
+            <label id="quickDialogInputLabel" for="quickDialogInput">Name</label>
+            <input id="quickDialogInput" type="text" autocomplete="off">
+        </div>
+    </div>
+    <div id="quickDialogSearchWrap" class="quick-dialog-search hidden-card">
+        <input id="quickDialogSearch" type="search" placeholder="Search options…" autocomplete="off">
+        <span id="quickDialogSearchCount"></span>
+    </div>
+    <div id="quickDialogOptions" class="quick-dialog-options"></div>
+    <div class="compact-modal-footer">
+        <button id="quickDialogCancelButton" class="secondary-button" type="button">Cancel</button>
+        <button id="quickDialogConfirmButton" class="primary-button" type="button">Save</button>
+    </div>
+</section>
+
+<script src="pagination.js?v=20260812-release1"></script>
+<script src="app.js?v=20260812-release1"></script>
 
 </body>
 </html>

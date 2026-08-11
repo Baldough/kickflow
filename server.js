@@ -3,6 +3,7 @@ require("dotenv").config();
 const express = require("express");
 const session = require("express-session");
 const path = require("path");
+const crypto = require("crypto");
 
 const {
     saveAccount,
@@ -75,6 +76,8 @@ const {
 
 const app = express();
 
+app.set("trust proxy", 1);
+
 const PORT = Number(process.env.PORT) || 3000;
 
 const SESSION_SECRET =
@@ -100,16 +103,143 @@ app.use(
         secret: SESSION_SECRET,
         resave: false,
         saveUninitialized: false,
+        proxy: true,
         cookie: {
             httpOnly: true,
             sameSite: "lax",
-            secure: false,
-            maxAge: 1000 * 60 * 15
+            secure: "auto"
         }
     })
 );
 
-app.use(express.static(path.join(__dirname, "public"), {
+const publicDirectory = path.join(__dirname, "public");
+const authAttempts = new Map();
+
+const WEBSITE_PASSWORD_SALT = process.env.WEBSITE_PASSWORD_SALT;
+const WEBSITE_PASSWORD_HASH = process.env.WEBSITE_PASSWORD_HASH;
+if (!WEBSITE_PASSWORD_SALT || !/^[a-f0-9]{128}$/i.test(String(WEBSITE_PASSWORD_HASH || ""))) {
+    console.error("ERROR: WEBSITE_PASSWORD_SALT and a 128-character WEBSITE_PASSWORD_HASH are required.");
+    process.exit(1);
+}
+const WEBSITE_ACCESS_COOKIE = "kickflow_access";
+const WEBSITE_ACCESS_LIFETIME = 1000 * 60 * 60 * 12;
+
+function websitePasswordMatches(password) {
+    const supplied = crypto.scryptSync(String(password || ""), WEBSITE_PASSWORD_SALT, 64);
+    const saved = Buffer.from(WEBSITE_PASSWORD_HASH, "hex");
+    return supplied.length === saved.length && crypto.timingSafeEqual(supplied, saved);
+}
+
+function websiteAccessToken() {
+    const payload = `${Date.now()}.${crypto.randomBytes(16).toString("hex")}`;
+    const signature = crypto.createHmac("sha256", SESSION_SECRET).update(payload).digest("hex");
+    return `${payload}.${signature}`;
+}
+
+function requestCookie(req, name) {
+    const prefix = `${name}=`;
+    const value = String(req.headers.cookie || "").split(";")
+        .map(item => item.trim())
+        .find(item => item.startsWith(prefix));
+    return value ? decodeURIComponent(value.slice(prefix.length)) : "";
+}
+
+function hasWebsiteAccess(req) {
+    const token = requestCookie(req, WEBSITE_ACCESS_COOKIE);
+    const parts = token.split(".");
+    if (parts.length !== 3) return false;
+    const [createdAt, nonce, suppliedSignature] = parts;
+    const timestamp = Number(createdAt);
+    if (!Number.isFinite(timestamp) || timestamp > Date.now() || Date.now() - timestamp > WEBSITE_ACCESS_LIFETIME) return false;
+    const expected = crypto.createHmac("sha256", SESSION_SECRET).update(`${createdAt}.${nonce}`).digest();
+    const supplied = Buffer.from(suppliedSignature, "hex");
+    return supplied.length === expected.length && crypto.timingSafeEqual(supplied, expected);
+}
+
+function authRateLimited(req) {
+    const key = req.ip || req.socket.remoteAddress || "unknown";
+    const now = Date.now();
+    const current = authAttempts.get(key);
+    if (!current || current.resetAt <= now) {
+        authAttempts.set(key, { count: 1, resetAt: now + 15 * 60 * 1000 });
+        return false;
+    }
+    current.count += 1;
+    return current.count > 20;
+}
+
+function beginAuthenticatedSession(req) {
+    return new Promise((resolve, reject) => {
+        req.session.regenerate(error => {
+            if (error) return reject(error);
+            req.session.save(saveError => saveError ? reject(saveError) : resolve());
+        });
+    });
+}
+
+app.get("/login", (req, res) => {
+    if (hasWebsiteAccess(req)) return res.redirect("/");
+    res.sendFile(path.join(publicDirectory, "login.html"));
+});
+
+app.get("/login.html", (req, res) => res.redirect("/login"));
+app.get("/login.js", (req, res) => res.sendFile(path.join(publicDirectory, "login.js")));
+app.get("/style.css", (req, res) => res.sendFile(path.join(publicDirectory, "style.css")));
+app.get("/kickflow-icon.png", (req, res) => res.sendFile(path.join(publicDirectory, "kickflow-icon.png")));
+
+app.get("/api/auth/status", (req, res) => {
+    const authenticated = hasWebsiteAccess(req);
+    res.json({ success: true, authenticated, user: authenticated ? { username: "Website access" } : null });
+});
+
+app.post("/api/auth/login", async (req, res) => {
+    try {
+        if (authRateLimited(req)) return res.status(429).json({ success: false, error: "Too many attempts. Try again in 15 minutes." });
+        const password = String(req.body.password || "");
+        if (!websitePasswordMatches(password)) {
+            return res.status(401).json({ success: false, error: "Incorrect website password." });
+        }
+        authAttempts.delete(req.ip || req.socket.remoteAddress || "unknown");
+        await beginAuthenticatedSession(req);
+        res.cookie(WEBSITE_ACCESS_COOKIE, websiteAccessToken(), {
+            httpOnly: true,
+            sameSite: "lax",
+            secure: req.secure,
+            path: "/"
+        });
+        res.json({ success: true });
+    }
+    catch (error) {
+        console.error("Login error:", error);
+        res.status(500).json({ success: false, error: "Could not log in." });
+    }
+});
+
+app.post("/api/auth/logout", (req, res) => {
+    req.session.destroy(error => {
+        if (error) return res.status(500).json({ success: false, error: "Could not log out." });
+        res.clearCookie("connect.sid", { httpOnly: true, sameSite: "lax", secure: req.secure });
+        res.clearCookie(WEBSITE_ACCESS_COOKIE, { httpOnly: true, sameSite: "lax", secure: req.secure, path: "/" });
+        res.json({ success: true });
+    });
+});
+
+app.use((req, res, next) => {
+    if (hasWebsiteAccess(req)) return next();
+    // The OAuth callback is already protected by the one-time state stored in
+    // the session. Let Kick return here even if the website-access cookie was
+    // not carried across the external redirect.
+    if (req.path === "/auth/kick/callback") return next();
+    if (req.path === "/auth/kick") {
+        return res.redirect(`/login?next=${encodeURIComponent(req.originalUrl)}`);
+    }
+    if (req.path.startsWith("/api/")) {
+        return res.status(401).json({ success: false, error: "Authentication required." });
+    }
+    return res.redirect("/login");
+});
+
+app.use(express.static(publicDirectory, {
     setHeaders(res, filePath) {
         if (filePath.endsWith(".html") || filePath.endsWith(".js")) {
             res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
@@ -142,8 +272,8 @@ const commenter = {
     mode: "random",
     avoidRepeats: true,
 
-    minDelay: 30,
-    maxDelay: 90,
+    minDelay: 5,
+    maxDelay: 5,
 
     sequentialIndex: 0,
     lastMessage: "",
@@ -565,8 +695,8 @@ function resetCommenterState() {
     commenter.mode = "random";
     commenter.avoidRepeats = true;
 
-    commenter.minDelay = 30;
-    commenter.maxDelay = 90;
+    commenter.minDelay = 5;
+    commenter.maxDelay = 5;
 
     commenter.sequentialIndex = 0;
     commenter.lastMessage = "";
@@ -973,6 +1103,52 @@ function getPublicCommenterStatus() {
 
 const streamerAutomationJobs = new Map();
 
+function applyPresetToAutomationJob(job, preset, reason = "Preset updated") {
+    if (!job || !preset || !Array.isArray(preset.comments) || preset.comments.length === 0) return false;
+
+    job.presetId = Number(preset.id);
+    job.presetName = preset.name || `Preset ${preset.id}`;
+    job.comments = [...preset.comments];
+    job.mode = preset.mode === "sequential" ? "sequential" : "random";
+    job.distributionMode = ["rotate", "split", "burst"].includes(preset.distribution_mode)
+        ? preset.distribution_mode
+        : "rotate";
+    job.burstSize = Math.max(1, Math.min(10, Number(preset.burst_size) || 3));
+    job.burstGapSeconds = Math.max(3, Math.min(30, Number(preset.burst_gap_seconds) || 3));
+    job.burstRemaining = job.burstSize;
+    job.avoidRepeats = preset.avoid_repeats !== false;
+    job.minDelay = Math.max(5, Number(preset.min_delay) || 5);
+    job.maxDelay = Math.max(job.minDelay, Number(preset.max_delay) || job.minDelay);
+    job.sequentialIndex = 0;
+    job.accountSequentialIndexes = {};
+    job.lastMessage = "";
+
+    const fullAccountIds = Array.isArray(job.allAccountIds) && job.allAccountIds.length
+        ? [...job.allAccountIds]
+        : [...job.accountIds];
+    job.allAccountIds = fullAccountIds;
+    job.accountIds = [...fullAccountIds];
+    if (job.distributionMode === "split" && job.accountIds.length > job.comments.length) {
+        job.accountIds = job.accountIds.slice(0, job.comments.length);
+    }
+    if (job.accountIds.length > 0) job.accountIndex %= job.accountIds.length;
+    else job.accountIndex = 0;
+
+    console.log(`[Auto @${job.channelSlug}] ${reason}: ${job.presetName} (${job.comments.length} comments)`);
+    return true;
+}
+
+function hotReloadPresetForActiveJobs(presetId, reason = "Preset hot-reloaded") {
+    const preset = getPresetById(Number(presetId));
+    if (!preset) return 0;
+    let changed = 0;
+    for (const job of streamerAutomationJobs.values()) {
+        if (Number(job.presetId) !== Number(preset.id)) continue;
+        if (applyPresetToAutomationJob(job, preset, reason)) changed += 1;
+    }
+    return changed;
+}
+
 function getPublicStreamerAutomationJobs() {
     return [...streamerAutomationJobs.values()].map(job => ({
         streamerId: job.streamerId,
@@ -981,7 +1157,20 @@ function getPublicStreamerAutomationJobs() {
         armed: job.armed,
         streamLive: job.streamLive,
         liveState: job.liveState,
+        runId: job.runId,
         accountCount: job.accountIds.length,
+        mode: job.mode,
+        distributionMode: job.distributionMode,
+        presetId: job.presetId,
+        presetName: job.presetName || null,
+        minDelay: job.minDelay,
+        maxDelay: job.maxDelay,
+        burstSize: job.burstSize,
+        burstGapSeconds: job.burstGapSeconds,
+        manualBurstUntil: job.manualBurstUntil || null,
+        manualBurstPresetId: job.manualBurstPresetId || null,
+        manualBurstPresetName: job.manualBurstPresetName || null,
+        commentCount: job.comments.length,
         sent: job.sent,
         errors: job.errors,
         nextSendAt: job.nextSendAt,
@@ -1007,14 +1196,22 @@ function stopStreamerAutomationJob(streamerId, reason = "Stopped by user.") {
 }
 
 function pickStreamerAutomationComment(job) {
-    let commentPool = job.comments;
+    const manualBurstActive = Number(job.manualBurstUntil || 0) > Date.now();
+    let commentPool = manualBurstActive && Array.isArray(job.manualBurstComments)
+        ? job.manualBurstComments
+        : job.comments;
     const accountPosition = job.accountIndex % job.accountIds.length;
-    if (job.distributionMode === "split") {
-        commentPool = job.comments.filter((_, commentIndex) =>
+    if (!manualBurstActive && job.distributionMode === "split") {
+        commentPool = commentPool.filter((_, commentIndex) =>
             commentIndex % job.accountIds.length === accountPosition
         );
     }
     if (commentPool.length === 0) return "";
+    // Burst mode intentionally allows random repeats. The active sender keeps
+    // the whole burst before the scheduler rotates to the next sender.
+    if (job.distributionMode === "burst" || Number(job.manualBurstUntil || 0) > Date.now()) {
+        return commentPool[Math.floor(Math.random() * commentPool.length)];
+    }
     if (job.mode === "sequential") {
         const indexKey = String(accountPosition);
         const currentIndex = job.distributionMode === "split"
@@ -1083,13 +1280,32 @@ async function runStreamerAutomationJobOnce(job) {
             errorText: null
         });
         updateRunCounts(job.runId, job.sent, job.errors);
-        job.accountIndex = (job.accountIndex + 1) % job.accountIds.length;
         console.log(`[Auto @${job.channelSlug}] ${account.name}: ${message}`);
-        if (job.distributionMode === "burst" && job.burstRemaining > 1) {
+        const manualBurstActive = Number(job.manualBurstUntil || 0) > Date.now();
+        if (manualBurstActive) {
+            if (job.burstRemaining > 1) {
+                job.burstRemaining -= 1;
+            }
+            else {
+                job.accountIndex = (job.accountIndex + 1) % job.accountIds.length;
+                job.burstRemaining = job.manualBurstSize;
+            }
+            scheduleStreamerAutomationJob(job, job.manualBurstGapSeconds);
+        }
+        else if (job.distributionMode === "burst" && job.burstRemaining > 1) {
             job.burstRemaining -= 1;
             scheduleStreamerAutomationJob(job, job.burstGapSeconds);
         }
         else {
+            if (job.manualBurstUntil) {
+                job.manualBurstUntil = null;
+                job.manualBurstComments = null;
+                job.manualBurstPresetId = null;
+                job.manualBurstPresetName = null;
+                job.manualBurstSize = null;
+                job.manualBurstGapSeconds = null;
+            }
+            job.accountIndex = (job.accountIndex + 1) % job.accountIds.length;
             job.burstRemaining = job.burstSize;
             const delay = job.minDelay + Math.floor(Math.random() * (job.maxDelay - job.minDelay + 1));
             scheduleStreamerAutomationJob(job, delay);
@@ -1139,6 +1355,21 @@ async function checkAllStreamerAutomationJobs() {
             account = await ensureFreshAccount(account);
             const livestream = await getLivestreamByBroadcasterId(account.access_token, job.broadcasterUserId);
             job.streamLive = Boolean(livestream);
+
+            if (livestream) {
+                const category = livestream.category || null;
+                const categoryName = category && category.name ? String(category.name) : null;
+                const tags = Array.isArray(livestream.custom_tags) ? livestream.custom_tags : [];
+                updateStreamerStatus(job.streamerId, {
+                    status: "live",
+                    title: livestream.stream_title || livestream.title || null,
+                    viewerCount: Number(livestream.viewer_count || livestream.viewers || 0),
+                    categoryId: category && category.id,
+                    categoryName,
+                    tags
+                });
+            }
+
             if (livestream) {
                 job.liveState = "live";
                 job.offlineSince = null;
@@ -1729,7 +1960,16 @@ async function refreshNewStreamerStatus(
                     null,
 
                 viewerCount:
-                    null
+                    null,
+
+                categoryId:
+                    null,
+
+                categoryName:
+                    null,
+
+                tags:
+                    []
             }
         );
 
@@ -1742,6 +1982,19 @@ async function refreshNewStreamerStatus(
             channel.broadcaster_user_id
         );
 
+    const category =
+        (livestream && livestream.category) ||
+        channel.category ||
+        null;
+
+    const tags =
+        (livestream && Array.isArray(livestream.custom_tags)
+            ? livestream.custom_tags
+            : null) ||
+        (Array.isArray(channel.custom_tags)
+            ? channel.custom_tags
+            : []);
+
     if (!livestream) {
         updateStreamerStatus(
             streamer.id,
@@ -1753,7 +2006,15 @@ async function refreshNewStreamerStatus(
                     null,
 
                 viewerCount:
-                    0
+                    0,
+
+                categoryId:
+                    category && category.id,
+
+                categoryName:
+                    category && category.name,
+
+                tags
             }
         );
 
@@ -1775,8 +2036,17 @@ async function refreshNewStreamerStatus(
                 Number(
                     livestream.viewer_count ||
                     livestream.viewers ||
+                    channel.viewer_count ||
                     0
-                )
+                ),
+
+            categoryId:
+                category && category.id,
+
+            categoryName:
+                category && category.name,
+
+            tags
         }
     );
 }
@@ -1822,29 +2092,43 @@ app.get("/api/presets", (req, res) => {
 
 app.post("/api/presets", (req, res) => {
     try {
+        const presetId = Number(req.body.id || 0);
         const name = String(req.body.name || "").trim();
+        const presetType = req.body.presetType === "burst" ? "burst" : "regular";
         const comments = Array.isArray(req.body.comments)
             ? req.body.comments.map(item => String(item).trim()).filter(Boolean)
             : [];
         if (!name) return res.status(400).json({ success: false, error: "Enter a preset name." });
         if (comments.length === 0) return res.status(400).json({ success: false, error: "Add at least one comment." });
+        if (presetId > 0 && !getPresetById(presetId)) {
+            return res.status(404).json({ success: false, error: "Preset not found." });
+        }
 
         const saved = savePreset({
+            id: presetId || null,
             name,
+            preset_type: presetType,
             comments,
             mode: req.body.mode,
-            distribution_mode: ["rotate", "split", "burst"].includes(req.body.distributionMode)
+            distribution_mode: presetType === "burst"
+                ? "burst"
+                : ["rotate", "split"].includes(req.body.distributionMode)
                 ? req.body.distributionMode
                 : "rotate",
             burst_size: Math.max(1, Math.min(10, Number(req.body.burstSize) || 3)),
             burst_gap_seconds: Math.max(3, Math.min(30, Number(req.body.burstGapSeconds) || 3)),
             avoid_repeats: req.body.avoidRepeats !== false,
-            min_delay: Math.max(30, Number(req.body.minDelay) || 30),
-            max_delay: Math.max(30, Number(req.body.maxDelay) || 90)
+            min_delay: Math.max(5, Number(req.body.minDelay) || 5),
+            max_delay: Math.max(5, Number(req.body.maxDelay) || 5)
         });
-        res.json({ success: true, preset: getPresetById(saved.id) });
+        const savedPreset = getPresetById(saved.id);
+        const hotReloadedJobs = hotReloadPresetForActiveJobs(saved.id, "Preset saved; live job updated");
+        res.json({ success: true, preset: savedPreset, hotReloadedJobs });
     }
     catch (error) {
+        if (String(error.message || "").includes("UNIQUE constraint failed")) {
+            return res.status(409).json({ success: false, error: "A preset with that name already exists." });
+        }
         res.status(500).json({ success: false, error: "Could not save preset." });
     }
 });
@@ -1874,7 +2158,7 @@ app.patch("/api/streamers/:id/automation", (req, res) => {
         if (!slot || !slot.connected || !slot.enabled) {
             return res.status(400).json({ success: false, error: "Choose one connected, enabled account." });
         }
-        if (!preset) return res.status(400).json({ success: false, error: "Choose a saved comment preset." });
+        if (!preset || preset.preset_type === "burst") return res.status(400).json({ success: false, error: "Choose a regular comment preset." });
         if (offlineBufferSeconds < 30 || offlineBufferSeconds > 1800) {
             return res.status(400).json({ success: false, error: "Buffer must be between 30 and 1800 seconds." });
         }
@@ -1886,7 +2170,18 @@ app.patch("/api/streamers/:id/automation", (req, res) => {
             offlineBufferSeconds
         });
 
-        res.json({ success: true, streamer: getStreamerById(id) });
+        const activeJob = streamerAutomationJobs.get(id);
+        let hotReloaded = false;
+        if (activeJob) {
+            activeJob.offlineBufferSeconds = Math.floor(offlineBufferSeconds);
+            hotReloaded = applyPresetToAutomationJob(
+                activeJob,
+                preset,
+                "Streamer preset changed; active commenting updated without restart"
+            );
+        }
+
+        res.json({ success: true, streamer: getStreamerById(id), hotReloaded });
     }
     catch (error) {
         console.error("Streamer automation update error:", error);
@@ -1945,15 +2240,32 @@ app.post("/api/streamers/:id/auto-start", async (req, res) => {
             return res.status(409).json({ success: false, error: "Auto-detect is already enabled for this streamer." });
         }
 
+        const requestedPresetId = Number(req.body.presetId || streamer.preset_id);
+        const requestedOfflineBuffer = Number(
+            req.body.offlineBufferSeconds || streamer.offline_buffer_seconds || 180
+        );
         const activeSlots = (streamer.assigned_accounts || [])
             .filter(item => item.is_active_sender && item.account_id && item.enabled);
-        const preset = getPresetById(Number(streamer.preset_id));
+        const preset = getPresetById(requestedPresetId);
         if (activeSlots.length === 0) {
             return res.status(400).json({ success: false, error: "Choose at least one connected, enabled active sender." });
         }
-        if (!preset || !Array.isArray(preset.comments) || preset.comments.length === 0) {
-            return res.status(400).json({ success: false, error: "Choose a saved comment preset." });
+        if (!preset || preset.preset_type === "burst" || !Array.isArray(preset.comments) || preset.comments.length === 0) {
+            return res.status(400).json({ success: false, error: "Choose a regular comment preset." });
         }
+        if (requestedOfflineBuffer < 30 || requestedOfflineBuffer > 1800) {
+            return res.status(400).json({ success: false, error: "Buffer must be between 30 and 1800 seconds." });
+        }
+
+        // Persist exactly the setup used to create this job. This prevents an
+        // auto-start click from using a stale cached preset when several
+        // streamer rows are configured independently.
+        updateStreamerAutomation(streamerId, {
+            accountSlotId: streamer.account_slot_id,
+            presetId: requestedPresetId,
+            autoCommentEnabled: true,
+            offlineBufferSeconds: requestedOfflineBuffer
+        });
 
         const freshAccounts = [];
         for (const slot of activeSlots) {
@@ -1964,11 +2276,14 @@ app.post("/api/streamers/:id/auto-start", async (req, res) => {
 
         const job = {
             streamerId,
+            presetId: requestedPresetId,
             channelSlug: channel.slug || streamer.slug,
             broadcasterUserId: channel.broadcaster_user_id,
             accountIds: freshAccounts.map(account => Number(account.id)),
+            allAccountIds: freshAccounts.map(account => Number(account.id)),
             accountIndex: 0,
-            comments: preset.comments,
+            comments: [...preset.comments],
+            presetName: preset.name || null,
             mode: preset.mode === "sequential" ? "sequential" : "random",
             distributionMode: ["rotate", "split", "burst"].includes(preset.distribution_mode)
                 ? preset.distribution_mode
@@ -1980,9 +2295,9 @@ app.post("/api/streamers/:id/auto-start", async (req, res) => {
             sequentialIndex: 0,
             accountSequentialIndexes: {},
             lastMessage: "",
-            minDelay: Math.max(30, Number(preset.min_delay) || 30),
-            maxDelay: Math.max(30, Number(preset.max_delay) || 90),
-            offlineBufferSeconds: Math.max(30, Math.min(1800, Number(streamer.offline_buffer_seconds) || 180)),
+            minDelay: Math.max(5, Number(preset.min_delay) || 5),
+            maxDelay: Math.max(5, Number(preset.max_delay) || 5),
+            offlineBufferSeconds: Math.floor(requestedOfflineBuffer),
             offlineSince: null,
             running: false,
             armed: true,
@@ -1995,6 +2310,12 @@ app.post("/api/streamers/:id/auto-start", async (req, res) => {
             errors: 0,
             lastSentAt: null,
             lastError: null,
+            manualBurstUntil: null,
+            manualBurstComments: null,
+            manualBurstPresetId: null,
+            manualBurstPresetName: null,
+            manualBurstSize: null,
+            manualBurstGapSeconds: null,
             runId: null
         };
         if (job.distributionMode === "split" && job.accountIds.length > job.comments.length) {
@@ -2027,6 +2348,67 @@ app.post("/api/streamers/:id/auto-stop", (req, res) => {
     const streamerId = Number(req.params.id);
     stopStreamerAutomationJob(streamerId);
     res.json({ success: true, jobs: getPublicStreamerAutomationJobs() });
+});
+
+app.post("/api/streamers/:id/burst", (req, res) => {
+    try {
+        const streamerId = Number(req.params.id);
+        const durationSeconds = Math.floor(Number(req.body.durationSeconds));
+        const presetId = Number(req.body.presetId);
+        const job = streamerAutomationJobs.get(streamerId);
+        const burstPreset = getPresetById(presetId);
+
+        if (!job || !job.armed) {
+            return res.status(409).json({
+                success: false,
+                error: "Enable auto-detect for this streamer before starting a burst."
+            });
+        }
+        if (!job.running || job.streamLive !== true) {
+            return res.status(409).json({
+                success: false,
+                error: "The streamer must be live before starting an on-demand burst."
+            });
+        }
+        if (!Number.isInteger(durationSeconds) || durationSeconds < 5 || durationSeconds > 300) {
+            return res.status(400).json({
+                success: false,
+                error: "Burst duration must be between 5 and 300 seconds."
+            });
+        }
+        if (!burstPreset || burstPreset.preset_type !== "burst" || !Array.isArray(burstPreset.comments) || burstPreset.comments.length === 0) {
+            return res.status(400).json({
+                success: false,
+                error: "Choose a burst preset containing at least one comment."
+            });
+        }
+
+        if (job.timer) clearTimeout(job.timer);
+        job.timer = null;
+        job.nextSendAt = null;
+        job.manualBurstUntil = Date.now() + durationSeconds * 1000;
+        job.manualBurstComments = [...burstPreset.comments];
+        job.manualBurstPresetId = Number(burstPreset.id);
+        job.manualBurstPresetName = burstPreset.name;
+        job.manualBurstSize = Math.max(1, Math.min(10, Number(burstPreset.burst_size) || 3));
+        job.manualBurstGapSeconds = Math.max(3, Math.min(30, Number(burstPreset.burst_gap_seconds) || 3));
+        job.burstRemaining = job.manualBurstSize;
+        job.lastError = null;
+        scheduleStreamerAutomationJob(job, 1);
+
+        res.json({
+            success: true,
+            durationSeconds,
+            presetId: job.manualBurstPresetId,
+            presetName: job.manualBurstPresetName,
+            burstUntil: job.manualBurstUntil,
+            job: getPublicStreamerAutomationJobs().find(item => item.streamerId === streamerId)
+        });
+    }
+    catch (error) {
+        console.error("On-demand streamer burst error:", error);
+        res.status(500).json({ success: false, error: "Could not start the streamer burst." });
+    }
 });
 
 app.post("/api/streamers/auto-stop-all", (req, res) => {
@@ -2261,6 +2643,240 @@ app.get(
 
                 error:
                     "Could not load comments."
+            });
+        }
+    }
+);
+
+
+app.post(
+    "/api/streamers/:id/ai-comments",
+    async (req, res) => {
+        return res.status(410).json({
+            success: false,
+            error: "AI comment generation has been removed."
+        });
+
+        /* Legacy handler is unreachable and can be discarded safely after
+           any older server process has been restarted. */
+        try {
+            const id =
+                Number(
+                    req.params.id
+                );
+
+            const streamer =
+                getStreamerById(
+                    id
+                );
+
+            if (!streamer) {
+                return res.status(404).json({
+                    success:
+                        false,
+
+                    error:
+                        "Streamer not found."
+                });
+            }
+
+            const requestedCount =
+                Math.max(
+                    5,
+                    Math.min(
+                        200,
+                        Number(req.body.count) || 50
+                    )
+                );
+
+            const style =
+                String(
+                    req.body.style || "mixed"
+                )
+                    .trim()
+                    .toLowerCase();
+
+            const assigned =
+                streamer.assigned_accounts ||
+                [];
+
+            let account = null;
+
+            const assignedConnected =
+                assigned.find(
+                    item => item.account_id
+                );
+
+            if (assignedConnected) {
+                account =
+                    getAccountById(
+                        assignedConnected.account_id
+                    );
+            }
+
+            if (account) {
+                account =
+                    await ensureFreshAccount(
+                        account
+                    );
+            }
+            else {
+                account =
+                    await getAnyConnectedAccountForApi();
+            }
+
+            const channel =
+                await getChannelBySlug(
+                    account.access_token,
+                    streamer.slug
+                );
+
+            if (!channel) {
+                return res.status(404).json({
+                    success:
+                        false,
+
+                    error:
+                        "Kick could not find this streamer."
+                });
+            }
+
+            const livestream =
+                await getLivestreamByBroadcasterId(
+                    account.access_token,
+                    channel.broadcaster_user_id
+                );
+
+            const category =
+                (livestream && livestream.category) ||
+                channel.category ||
+                null;
+
+            const tags =
+                (livestream && Array.isArray(livestream.custom_tags)
+                    ? livestream.custom_tags
+                    : null) ||
+                (Array.isArray(channel.custom_tags)
+                    ? channel.custom_tags
+                    : []);
+
+            const title =
+                (livestream && (
+                    livestream.stream_title ||
+                    livestream.title
+                )) ||
+                streamer.last_title ||
+                null;
+
+            const viewerCount =
+                livestream
+                    ? Number(
+                        livestream.viewer_count ||
+                        livestream.viewers ||
+                        channel.viewer_count ||
+                        0
+                    )
+                    : 0;
+
+            updateStreamerStatus(
+                id,
+                {
+                    status:
+                        livestream ? "live" : "offline",
+
+                    title:
+                        livestream ? title : null,
+
+                    viewerCount,
+
+                    categoryId:
+                        category && category.id,
+
+                    categoryName:
+                        category && category.name,
+
+                    tags
+                }
+            );
+
+            const generation =
+                await generateAiComments({
+                    slug:
+                        streamer.slug,
+
+                    category:
+                        category && category.name,
+
+                    title,
+
+                    tags,
+
+                    channelDescription:
+                        channel.channel_description ||
+                        channel.description ||
+                        "",
+
+                    count:
+                        requestedCount,
+
+                    style
+                });
+
+            res.json({
+                success:
+                    true,
+
+                category:
+                    (category && category.name) ||
+                    generation.category ||
+                    "Unknown",
+
+                categorySource:
+                    category && category.name
+                        ? "kick"
+                        : "ai_inferred",
+
+                title:
+                    title || "",
+
+                tags,
+
+                status:
+                    livestream ? "live" : "offline",
+
+                model:
+                    generation.model,
+
+                requestedCount:
+                    generation.requestedCount,
+
+                count:
+                    generation.comments.length,
+
+                comments:
+                    generation.comments
+            });
+        }
+        catch (error) {
+            console.error(
+                "AI comment generation error:",
+                error.response
+                    ? error.response.data
+                    : error.message
+            );
+
+            const status =
+                error.code === "AI_NOT_CONFIGURED"
+                    ? 400
+                    : 500;
+
+            res.status(status).json({
+                success:
+                    false,
+
+                error:
+                    error.message ||
+                    "Could not generate AI comments."
             });
         }
     }
@@ -3232,14 +3848,14 @@ app.post(
             if (
                 !Number.isFinite(minDelay) ||
                 !Number.isFinite(maxDelay) ||
-                minDelay < 30 ||
+                minDelay < 5 ||
                 maxDelay < minDelay ||
                 maxDelay > 3600
             ) {
                 return res.status(400).json({
                     success: false,
                     error:
-                        "Delay must be 30–3600 seconds, and maximum delay must be at least the minimum."
+                        "Delay must be 5–3600 seconds, and maximum delay must be at least the minimum."
                 });
             }
 

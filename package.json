@@ -1,10 +1,12 @@
 {
   "name": "kick-comment-manager",
-  "version": "1.0.0",
-  "description": "Multi-account Kick chat commenter with OAuth login, round-robin scheduled sends, and presets.",
+  "version": "1.2.0",
+  "description": "Multi-account Kick chat commenter with OAuth login, streamer monitoring, round-robin scheduled sends, and manually selected presets.",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "check": "node --check server.js && node --check public/pagination.js && node --check public/app.js && node --check public/logs.js && node --check public/login.js",
+    "test": "node --test tests/*.test.js"
   },
   "engines": {
     "node": ">=18"

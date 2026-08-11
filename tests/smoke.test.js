@@ -1,0 +1,45 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+
+const root = path.resolve(__dirname, "..");
+const read = file => fs.readFileSync(path.join(root, file), "utf8");
+
+test("JavaScript entry points parse", () => {
+    for (const file of ["server.js", "public/pagination.js", "public/app.js", "public/logs.js", "public/login.js"]) {
+        const result = spawnSync(process.execPath, ["--check", path.join(root, file)], { encoding: "utf8" });
+        assert.equal(result.status, 0, `${file}: ${result.stderr}`);
+    }
+});
+
+test("production credentials fail closed", () => {
+    const server = read("server.js");
+    assert.match(server, /WEBSITE_PASSWORD_SALT\s*=\s*process\.env\.WEBSITE_PASSWORD_SALT/);
+    assert.match(server, /WEBSITE_PASSWORD_HASH\s*=\s*process\.env\.WEBSITE_PASSWORD_HASH/);
+    assert.doesNotMatch(server, /process\.env\.WEBSITE_PASSWORD_(?:SALT|HASH)\s*\|\|/);
+});
+
+test("native browser dialogs are not used", () => {
+    for (const file of ["public/app.js", "public/logs.js", "public/login.js"]) {
+        assert.doesNotMatch(read(file), /\b(?:alert|confirm|prompt)\s*\(/, file);
+    }
+});
+
+test("shared pagination loads before page scripts", () => {
+    for (const [htmlFile, entry] of [["public/index.html", "app.js"], ["public/logs.html", "logs.js"]]) {
+        const html = read(htmlFile);
+        assert.ok(html.indexOf("pagination.js") > -1, `${htmlFile} loads pagination.js`);
+        assert.ok(html.indexOf("pagination.js") < html.indexOf(entry), `${htmlFile} loads pagination first`);
+    }
+});
+
+test("streamer filtering includes live-only and pagination controls", () => {
+    const html = read("public/index.html");
+    const app = read("public/app.js");
+    assert.match(html, /id="liveStreamersOnlyButton"/);
+    assert.match(html, /id="streamerPagination"/);
+    assert.match(app, /streamerLiveOnly/);
+    assert.match(app, /STREAMERS_PER_PAGE/);
+});

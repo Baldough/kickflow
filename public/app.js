@@ -25,6 +25,9 @@ const messageBox =
 const navItems =
     document.querySelectorAll(".nav-item");
 
+const logoutButton = document.getElementById("logoutButton");
+const signedInUsername = document.getElementById("signedInUsername");
+
 const pages =
     document.querySelectorAll(".page");
 
@@ -43,6 +46,7 @@ const modeSelect =
 const distributionModeSelect = document.getElementById("distributionModeSelect");
 const burstSizeInput = document.getElementById("burstSizeInput");
 const burstGapInput = document.getElementById("burstGapInput");
+const presetTypeSelect = document.getElementById("presetTypeSelect");
 const commentDistributionPreview = document.getElementById("commentDistributionPreview");
 
 const avoidRepeats =
@@ -111,6 +115,11 @@ const savePresetButton =
         "savePresetButton"
     );
 
+const newPresetButton = document.getElementById("newPresetButton");
+const presetEditorPanel = document.getElementById("presetEditorPanel");
+const presetEditorTitle = document.getElementById("presetEditorTitle");
+const closePresetEditorButton = document.getElementById("closePresetEditorButton");
+
 const commentsFileInput =
     document.getElementById(
         "commentsFileInput"
@@ -130,6 +139,19 @@ const refreshPresetsButton =
     document.getElementById(
         "refreshPresetsButton"
     );
+
+const simulationPresetSelect = document.getElementById("simulationPresetSelect");
+const simulationPresetPickerButton = document.getElementById("simulationPresetPickerButton");
+const simulationAccountCount = document.getElementById("simulationAccountCount");
+const simulationDuration = document.getElementById("simulationDuration");
+const simulationConfigPreview = document.getElementById("simulationConfigPreview");
+const startSimulationButton = document.getElementById("startSimulationButton");
+const stopSimulationButton = document.getElementById("stopSimulationButton");
+const simulationStatus = document.getElementById("simulationStatus");
+const simulationClock = document.getElementById("simulationClock");
+const simulationSentCount = document.getElementById("simulationSentCount");
+const simulationAccountsUsed = document.getElementById("simulationAccountsUsed");
+const simulationLog = document.getElementById("simulationLog");
 
 
 const historyList =
@@ -267,6 +289,13 @@ const refreshStreamersButton =
         "refreshStreamersButton"
     );
 
+const streamerViewFilter = document.getElementById("streamerViewFilter");
+const liveStreamersOnlyButton = document.getElementById("liveStreamersOnlyButton");
+const streamerPagination = document.getElementById("streamerPagination");
+const previousStreamerPageButton = document.getElementById("previousStreamerPageButton");
+const nextStreamerPageButton = document.getElementById("nextStreamerPageButton");
+const streamerPageLabel = document.getElementById("streamerPageLabel");
+
 const streamerResult =
     document.getElementById(
         "streamerResult"
@@ -362,15 +391,244 @@ let streamersCache =
 let presetsCache =
     [];
 
+let activeEditingPresetId = null;
+
 let activeStreamerForComments =
     null;
 
 let lastStatus = null;
+let streamerCurrentPage = 1;
+let streamerLiveOnly = false;
+const STREAMERS_PER_PAGE = 4;
+
+const quickDialogPanel = document.getElementById("quickDialogPanel");
+const quickDialogTitle = document.getElementById("quickDialogTitle");
+const quickDialogDescription = document.getElementById("quickDialogDescription");
+const quickDialogInputWrap = document.getElementById("quickDialogInputWrap");
+const quickDialogInputLabel = document.getElementById("quickDialogInputLabel");
+const quickDialogInput = document.getElementById("quickDialogInput");
+const quickDialogSearchWrap = document.getElementById("quickDialogSearchWrap");
+const quickDialogSearch = document.getElementById("quickDialogSearch");
+const quickDialogSearchCount = document.getElementById("quickDialogSearchCount");
+const quickDialogOptions = document.getElementById("quickDialogOptions");
+const quickDialogConfirmButton = document.getElementById("quickDialogConfirmButton");
+let quickDialogResolve = null;
+let quickDialogReturnPanel = null;
+let quickDialogSubmitValue = null;
+
+function finishQuickDialog(value) {
+    if (!quickDialogResolve) return;
+    const resolve = quickDialogResolve;
+    quickDialogResolve = null;
+    quickDialogSubmitValue = null;
+    closeCompactModal(quickDialogPanel);
+    const returnPanel = quickDialogReturnPanel;
+    quickDialogReturnPanel = null;
+    if (returnPanel && returnPanel.isConnected) openCompactModal(returnPanel);
+    resolve(value);
+}
+
+function requestTextDialog({ title, description = "", label = "Name", value = "" }) {
+    if (quickDialogResolve) finishQuickDialog(null);
+    quickDialogReturnPanel = document.querySelector(".compact-modal:not(.hidden-card)");
+    quickDialogTitle.textContent = title;
+    quickDialogDescription.textContent = description;
+    quickDialogInputLabel.textContent = label;
+    quickDialogInput.value = value;
+    quickDialogInputWrap.classList.remove("hidden-card");
+    quickDialogSearchWrap.classList.add("hidden-card");
+    quickDialogOptions.classList.add("hidden-card");
+    quickDialogConfirmButton.classList.remove("hidden-card", "danger-button");
+    quickDialogConfirmButton.classList.add("primary-button");
+    quickDialogConfirmButton.textContent = "Save";
+    openCompactModal(quickDialogPanel, quickDialogInput);
+    setTimeout(() => quickDialogInput.select(), 60);
+    return new Promise(resolve => { quickDialogResolve = resolve; });
+}
+
+function requestChoiceDialog({ title, description = "", options = [], selectedValue = "" }) {
+    if (quickDialogResolve) finishQuickDialog(null);
+    quickDialogReturnPanel = document.querySelector(".compact-modal:not(.hidden-card)");
+    quickDialogTitle.textContent = title;
+    quickDialogDescription.textContent = description;
+    quickDialogInputWrap.classList.add("hidden-card");
+    quickDialogSearchWrap.classList.remove("hidden-card");
+    quickDialogSearch.value = "";
+    quickDialogSearchCount.textContent = `${options.length} options`;
+    quickDialogConfirmButton.classList.add("hidden-card");
+    quickDialogOptions.classList.remove("hidden-card");
+    quickDialogOptions.innerHTML = options.length
+        ? options.map(option => `<button class="quick-dialog-option ${String(option.value) === String(selectedValue) ? "selected" : ""}" type="button" data-value="${escapeHtml(String(option.value))}"><span>${escapeHtml(option.label)}</span>${option.meta ? `<small>${escapeHtml(option.meta)}</small>` : ""}</button>`).join("")
+        : `<div class="empty">No options available.</div>`;
+    quickDialogOptions.querySelectorAll(".quick-dialog-option").forEach(button => {
+        button.addEventListener("click", () => finishQuickDialog(button.dataset.value));
+    });
+    openCompactModal(quickDialogPanel, quickDialogSearch);
+    return new Promise(resolve => { quickDialogResolve = resolve; });
+}
+
+function requestMultiChoiceDialog({ title, description = "", options = [], selectedValues = [] }) {
+    if (quickDialogResolve) finishQuickDialog(null);
+    quickDialogReturnPanel = document.querySelector(".compact-modal:not(.hidden-card)");
+    const selected = new Set(selectedValues.map(String));
+    quickDialogTitle.textContent = title;
+    const updateCount = () => {
+        quickDialogDescription.textContent = `${description} ${selected.size} selected.`;
+    };
+    updateCount();
+    quickDialogInputWrap.classList.add("hidden-card");
+    quickDialogSearchWrap.classList.remove("hidden-card");
+    quickDialogSearch.value = "";
+    quickDialogSearchCount.textContent = `${options.length} options`;
+    quickDialogOptions.classList.remove("hidden-card");
+    quickDialogConfirmButton.classList.remove("hidden-card", "danger-button");
+    quickDialogConfirmButton.classList.add("primary-button");
+    quickDialogConfirmButton.textContent = "Apply";
+    quickDialogOptions.innerHTML = options.map(option => `<button class="quick-dialog-option ${selected.has(String(option.value)) ? "selected" : ""}" type="button" data-value="${escapeHtml(String(option.value))}"><span>${escapeHtml(option.label)}</span><small>${selected.has(String(option.value)) ? "Selected" : "Select"}</small></button>`).join("");
+    quickDialogOptions.querySelectorAll(".quick-dialog-option").forEach(button => button.addEventListener("click", () => {
+        const value = String(button.dataset.value);
+        if (selected.has(value)) selected.delete(value); else selected.add(value);
+        button.classList.toggle("selected", selected.has(value));
+        button.querySelector("small").textContent = selected.has(value) ? "Selected" : "Select";
+        updateCount();
+    }));
+    quickDialogSubmitValue = () => [...selected];
+    openCompactModal(quickDialogPanel, quickDialogSearch);
+    return new Promise(resolve => { quickDialogResolve = resolve; });
+}
+
+function requestConfirmDialog({ title, description, confirmLabel = "Confirm", danger = false }) {
+    if (quickDialogResolve) finishQuickDialog(null);
+    quickDialogReturnPanel = document.querySelector(".compact-modal:not(.hidden-card)");
+    quickDialogTitle.textContent = title;
+    quickDialogDescription.textContent = description;
+    quickDialogInputWrap.classList.add("hidden-card");
+    quickDialogSearchWrap.classList.add("hidden-card");
+    quickDialogOptions.classList.add("hidden-card");
+    quickDialogConfirmButton.classList.remove("hidden-card", "primary-button", "danger-button");
+    quickDialogConfirmButton.classList.add(danger ? "danger-button" : "primary-button");
+    quickDialogConfirmButton.textContent = confirmLabel;
+    openCompactModal(quickDialogPanel, quickDialogConfirmButton);
+    return new Promise(resolve => { quickDialogResolve = value => resolve(Boolean(value)); });
+}
+
+function requestInfoDialog({ title, description }) {
+    return requestConfirmDialog({ title, description, confirmLabel: "Close" });
+}
+
+document.getElementById("quickDialogCloseButton")?.addEventListener("click", () => finishQuickDialog(null));
+document.getElementById("quickDialogCancelButton")?.addEventListener("click", () => finishQuickDialog(null));
+quickDialogConfirmButton?.addEventListener("click", () => {
+    const isTextDialog = !quickDialogInputWrap.classList.contains("hidden-card");
+    finishQuickDialog(isTextDialog ? quickDialogInput.value : (quickDialogSubmitValue ? quickDialogSubmitValue() : true));
+});
+quickDialogInput?.addEventListener("keydown", event => {
+    if (event.key === "Enter") finishQuickDialog(quickDialogInput.value);
+});
+quickDialogSearch?.addEventListener("input", () => {
+    const query = quickDialogSearch.value.trim().toLowerCase();
+    let visible = 0;
+    quickDialogOptions.querySelectorAll(".quick-dialog-option").forEach(option => {
+        const matches = !query || option.textContent.toLowerCase().includes(query);
+        option.classList.toggle("hidden-card", !matches);
+        if (matches) visible += 1;
+    });
+    quickDialogSearchCount.textContent = `${visible} shown`;
+});
+
+const enhancedSelects = new WeakSet();
+
+function enhanceNativeSelect(select) {
+    if (!(select instanceof HTMLSelectElement) || enhancedSelects.has(select)) return;
+    enhancedSelects.add(select);
+    select.classList.add("native-select-hidden");
+
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = "selection-dialog-trigger native-select-trigger";
+    trigger.innerHTML = `<span></span><b aria-hidden="true">Choose</b>`;
+    trigger.setAttribute("aria-haspopup", "dialog");
+    if (select.getAttribute("aria-label")) trigger.setAttribute("aria-label", select.getAttribute("aria-label"));
+    select.insertAdjacentElement("afterend", trigger);
+
+    const syncTrigger = () => {
+        const selected = [...select.selectedOptions];
+        trigger.querySelector("span").textContent = select.multiple
+            ? (selected.length ? `${selected.length} selected` : "Choose options")
+            : (selected[0]?.textContent.trim() || "Choose an option");
+        trigger.querySelector("b").textContent = select.multiple ? `Choose · ${selected.length}` : "Choose";
+        trigger.classList.toggle("has-selection", select.multiple ? selected.length > 0 : Boolean(select.value));
+        trigger.disabled = select.disabled || select.options.length === 0;
+    };
+
+    trigger.addEventListener("click", async () => {
+        const label = select.closest("label, .field")?.querySelector("label, :scope > span")?.textContent?.trim();
+        const dialogOptions = {
+            title: label || select.getAttribute("aria-label") || "Choose an option",
+            description: select.multiple ? "Select one or more options, then choose Apply." : "Select one option from the list.",
+            options: [...select.options].filter(option => !option.disabled).map(option => ({
+                value: option.value,
+                label: option.textContent.trim()
+            }))
+        };
+        const value = select.multiple
+            ? await requestMultiChoiceDialog({ ...dialogOptions, selectedValues: [...select.selectedOptions].map(option => option.value) })
+            : await requestChoiceDialog({ ...dialogOptions, selectedValue: select.value });
+        if (value === null) return;
+        if (select.multiple) {
+            const selected = new Set(value.map(String));
+            [...select.options].forEach(option => { option.selected = selected.has(String(option.value)); });
+        } else select.value = value;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        syncTrigger();
+    });
+
+    select.addEventListener("change", syncTrigger);
+    new MutationObserver(syncTrigger).observe(select, { childList: true, subtree: true, attributes: true });
+    syncTrigger();
+}
+
+function enhanceDropdowns(root = document) {
+    if (root instanceof HTMLSelectElement) enhanceNativeSelect(root);
+    root.querySelectorAll?.("select").forEach(enhanceNativeSelect);
+}
+
+enhanceDropdowns();
+new MutationObserver(records => records.forEach(record => record.addedNodes.forEach(node => {
+    if (node instanceof Element) enhanceDropdowns(node);
+}))).observe(document.body, { childList: true, subtree: true });
+
+function openCompactModal(panel, focusTarget = null) {
+    document.querySelectorAll(".compact-modal:not(.hidden-card)").forEach(openPanel => {
+        if (openPanel !== panel) openPanel.classList.add("hidden-card");
+    });
+    panel.classList.remove("hidden-card");
+    document.body.classList.add("modal-open");
+    setTimeout(() => (focusTarget || panel.querySelector("button, input, textarea, select"))?.focus(), 50);
+}
+
+function closeCompactModal(panel) {
+    panel.classList.add("hidden-card");
+    if (!document.querySelector(".compact-modal:not(.hidden-card)")) {
+        document.body.classList.remove("modal-open");
+    }
+}
+
+document.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    const openPanel = document.querySelector(".compact-modal:not(.hidden-card)");
+    if (openPanel === quickDialogPanel) finishQuickDialog(null);
+    else if (openPanel) closeCompactModal(openPanel);
+});
 
 navItems.forEach(button => {
     button.addEventListener("click", () => {
+        document.querySelectorAll(".compact-modal:not(.hidden-card)").forEach(closeCompactModal);
         navItems.forEach(item =>
-            item.classList.remove("active")
+            {
+                item.classList.remove("active");
+                item.removeAttribute("aria-current");
+            }
         );
 
         pages.forEach(page =>
@@ -378,10 +636,13 @@ navItems.forEach(button => {
         );
 
         button.classList.add("active");
+        button.setAttribute("aria-current", "page");
 
         document
             .getElementById(button.dataset.target)
             .classList.add("active-page");
+
+        window.scrollTo({ top: 0, behavior: "smooth" });
     });
 });
 
@@ -455,6 +716,11 @@ function updateCommentDistributionPreview() {
     document.querySelectorAll(".burst-setting").forEach(element => {
         element.classList.toggle("muted-setting", distribution !== "burst");
     });
+    modeSelect.disabled = distribution === "burst";
+    if (distribution === "burst") modeSelect.value = "random";
+    modeSelect.title = distribution === "burst"
+        ? "Burst mode always picks random comments and allows repeats."
+        : "";
 
     if (accountIds.length === 0 || comments.length === 0) {
         commentDistributionPreview.innerHTML = "<small>Select accounts and add comments to preview distribution.</small>";
@@ -475,9 +741,9 @@ function updateCommentDistributionPreview() {
     }
 
     const description = distribution === "burst"
-        ? `${Math.max(1, Number(burstSizeInput.value) || 3)} comments per cycle with a ${Math.max(3, Number(burstGapInput.value) || 3)}s gap`
+        ? `One account sends ${Math.max(1, Number(burstSizeInput.value) || 3)} random comments, then the next account takes a turn. Repeats are allowed.`
         : "One comment per delay, rotating through selected accounts";
-    commentDistributionPreview.innerHTML = `<div><strong>${distribution === "burst" ? "Controlled burst" : "Account rotation"}</strong><span>${names.length} senders · ${comments.length} comments</span><small>${description}</small></div>`;
+    commentDistributionPreview.innerHTML = `<div><strong>${distribution === "burst" ? "Account-by-account burst" : "Account rotation"}</strong><span>${names.length} senders · ${comments.length} comments</span><small>${description}</small></div>`;
 }
 
 function saveForm() {
@@ -535,15 +801,8 @@ function restoreForm() {
             "kick_avoid_repeats"
         ) !== "0";
 
-    minDelay.value =
-        localStorage.getItem(
-            "kick_min_delay"
-        ) || "30";
-
-    maxDelay.value =
-        localStorage.getItem(
-            "kick_max_delay"
-        ) || "90";
+    minDelay.value = "5";
+    maxDelay.value = "5";
 
     updateCommentCount();
 }
@@ -612,31 +871,12 @@ function openAccountEditor(
             ? "Save changes"
             : "Save account";
 
-    accountEditorPanel.classList.remove(
-        "hidden-card"
-    );
-
-    accountEditorPanel.scrollIntoView({
-        behavior:
-            "smooth",
-
-        block:
-            "start"
-    });
-
-    setTimeout(
-        () => {
-            accountEditorLabel.focus();
-        },
-        250
-    );
+    openCompactModal(accountEditorPanel, accountEditorLabel);
 }
 
 
 function closeAccountEditor() {
-    accountEditorPanel.classList.add(
-        "hidden-card"
-    );
+    closeCompactModal(accountEditorPanel);
 
     accountEditorId.value =
         "";
@@ -1058,6 +1298,7 @@ function selectOnlyCommenterAccount(accountId) {
     [...accountSelect.options].forEach(option => {
         option.selected = String(option.value) === String(accountId);
     });
+    accountSelect.dispatchEvent(new Event("change", { bubbles: true }));
     updateCommenterSelectAllButton();
 }
 
@@ -1071,6 +1312,7 @@ selectAllCommenterAccountsButton.addEventListener("click", () => {
     const options = [...accountSelect.options].filter(option => option.value);
     const selectAll = !options.every(option => option.selected);
     options.forEach(option => { option.selected = selectAll; });
+    accountSelect.dispatchEvent(new Event("change", { bubbles: true }));
     updateCommenterSelectAllButton();
     updateCommentDistributionPreview();
 });
@@ -1078,6 +1320,16 @@ selectAllCommenterAccountsButton.addEventListener("click", () => {
 accountSelect.addEventListener("change", updateCommenterSelectAllButton);
 accountSelect.addEventListener("change", updateCommentDistributionPreview);
 distributionModeSelect.addEventListener("change", updateCommentDistributionPreview);
+presetTypeSelect.addEventListener("change", () => {
+    if (presetTypeSelect.value === "burst") {
+        distributionModeSelect.value = "burst";
+        modeSelect.value = "random";
+    }
+    else if (distributionModeSelect.value === "burst") {
+        distributionModeSelect.value = "rotate";
+    }
+    updateCommentDistributionPreview();
+});
 burstSizeInput.addEventListener("input", updateCommentDistributionPreview);
 burstGapInput.addEventListener("input", updateCommentDistributionPreview);
 
@@ -1288,7 +1540,7 @@ function renderAccountSlots() {
 
                 </div>
             `;
-
+        paginateRenderedList(accountsContainer, "accounts", ".account-readiness-row", 4);
         return;
     }
 
@@ -1448,8 +1700,6 @@ function renderAccountSlots() {
                                                 <a
                                                     class="connect-kick-button"
                                                     href="/auth/kick?slotId=${encodeURIComponent(slot.id)}"
-                                                    target="_blank"
-                                                    rel="noopener noreferrer"
                                                 >
                                                     Connect Kick
                                                 </a>
@@ -1497,13 +1747,15 @@ function renderAccountSlots() {
             )
             .join("");
 
+    paginateRenderedList(accountsContainer, "accounts", ".account-readiness-row", 4);
+
     accountsContainer
         .querySelectorAll(".account-select-checkbox")
         .forEach(
             checkbox => {
                 checkbox.addEventListener(
                     "change",
-                    () => {
+                    async () => {
                         const id =
                             Number(checkbox.dataset.slotId);
 
@@ -1528,7 +1780,7 @@ function renderAccountSlots() {
             button => {
                 button.addEventListener(
                     "click",
-                    () => {
+                    async () => {
                         const slot =
                             accountSlotsCache.find(
                                 item =>
@@ -1558,7 +1810,7 @@ function renderAccountSlots() {
             button => {
                 button.addEventListener(
                     "click",
-                    () => {
+                    async () => {
                         const slot =
                             accountSlotsCache.find(
                                 item =>
@@ -1574,8 +1826,9 @@ function renderAccountSlots() {
                             return;
                         }
 
-                        alert(
-                            [
+                        await requestInfoDialog({
+                            title: "Account details",
+                            description: [
                                 `Label: ${slot.label}`,
                                 `Client ID: ${slot.client_id || "—"}`,
                                 `Client Secret: ${slot.has_client_secret ? "Saved" : "Missing"}`,
@@ -1586,7 +1839,7 @@ function renderAccountSlots() {
                                 `Sent: ${slot.sent_count || 0}`,
                                 `Callback: ${slot.callback_name || "Default"}`
                             ].join("\n")
-                        );
+                        });
                     }
                 );
             }
@@ -1742,6 +1995,7 @@ function renderStreamers() {
         ).length;
 
     if (streamersCache.length === 0) {
+        streamerPagination?.classList.add("hidden-card");
         streamerList.innerHTML = `
             <div class="empty-state compact-empty">
                 <div class="empty-icon">S</div>
@@ -1752,8 +2006,31 @@ function renderStreamers() {
         return;
     }
 
+    const selectedStreamerId = Number(streamerViewFilter?.value || 0);
+    const visibleStreamers = streamersCache
+        .filter(streamer => (!selectedStreamerId || Number(streamer.id) === selectedStreamerId) && (!streamerLiveOnly || streamer.last_status === "live"))
+        .sort((a, b) => {
+            const liveDifference = Number(b.last_status === "live") - Number(a.last_status === "live");
+            return liveDifference || String(a.slug).localeCompare(String(b.slug));
+        });
+
+    if (visibleStreamers.length === 0) {
+        streamerPagination?.classList.add("hidden-card");
+        streamerList.innerHTML = `<div class="empty-state compact-empty"><h3>${streamerLiveOnly ? "No streamers are live" : "Streamer not found"}</h3><p>${streamerLiveOnly ? "Live channels will appear here automatically." : "Choose All streamers or select another channel."}</p></div>`;
+        return;
+    }
+
+    const totalPages = Math.max(1, Math.ceil(visibleStreamers.length / STREAMERS_PER_PAGE));
+    streamerCurrentPage = Math.min(Math.max(1, streamerCurrentPage), totalPages);
+    const pageStart = (streamerCurrentPage - 1) * STREAMERS_PER_PAGE;
+    const pagedStreamers = visibleStreamers.slice(pageStart, pageStart + STREAMERS_PER_PAGE);
+    streamerPagination?.classList.toggle("hidden-card", totalPages <= 1);
+    if (streamerPageLabel) streamerPageLabel.textContent = `Page ${streamerCurrentPage} of ${totalPages} · ${visibleStreamers.length} streamers`;
+    if (previousStreamerPageButton) previousStreamerPageButton.disabled = streamerCurrentPage <= 1;
+    if (nextStreamerPageButton) nextStreamerPageButton.disabled = streamerCurrentPage >= totalPages;
+
     streamerList.innerHTML =
-        streamersCache.map(
+        pagedStreamers.map(
             streamer => {
                 const status =
                     streamer.last_status || "unknown";
@@ -1782,6 +2059,7 @@ function renderStreamers() {
                                     <div class="streamer-meta-line">
                                         ${Number(streamer.comment_count || 0)} comments ·
                                         ${Number(streamer.assigned_account_count || accounts.length)} accounts
+                                        ${streamer.last_category_name ? ` · <span class="streamer-category-text">${escapeHtml(streamer.last_category_name)}</span>` : ""}
                                     </div>
                                 </div>
                                 <span class="monitor-status ${escapeHtml(status)}">
@@ -1793,16 +2071,24 @@ function renderStreamers() {
                                 <div class="streamer-title">${escapeHtml(streamer.last_title)}</div>
                             ` : ""}
 
+                            ${status === "live" ? `
+                                <div class="streamer-live-category">
+                                    <span>Live category</span>
+                                    <strong>${escapeHtml(streamer.last_category_name || "Uncategorized")}</strong>
+                                </div>
+                            ` : ""}
+
                             <div class="streamer-automation-config">
                                 <label>
                                     <span>Comment preset</span>
                                     <select class="streamer-preset-select" data-streamer-id="${streamer.id}">
                                         <option value="">Choose saved comments</option>
-                                        ${presetsCache.map(preset => `
-                                            <option value="${preset.id}" ${Number(streamer.preset_id) === Number(preset.id) ? "selected" : ""}>
+                                        ${presetsCache.filter(preset => preset.preset_type !== "burst").map(preset => `
+                                            <option value="${preset.id}" ${Number(automationJob && automationJob.presetId || streamer.preset_id) === Number(preset.id) ? "selected" : ""}>
                                                 ${escapeHtml(preset.name)} (${preset.comments.length})
                                             </option>`).join("")}
                                     </select>
+                                    <small>The selected preset stays assigned until you change it.</small>
                                 </label>
                                 <label>
                                     <span>Offline buffer</span>
@@ -1816,7 +2102,9 @@ function renderStreamers() {
                                 </button>
                             </div>
 
-                                <details class="streamer-accounts-details" ${accounts.length === 0 ? "open" : ""}>
+                        </div>
+
+                        <details class="streamer-accounts-details" ${accounts.length === 0 ? "open" : ""}>
                                     <summary>
                                         <span>
                                             <strong>${accounts.length}</strong> assigned accounts
@@ -1868,10 +2156,28 @@ function renderStreamers() {
                                             </span>
                                         `).join("")}
                                     </div>
-                                </details>
-                        </div>
+                        </details>
 
                         <div class="streamer-actions">
+                            <div class="streamer-burst-control">
+                                <select class="streamer-burst-preset" data-streamer-id="${streamer.id}" aria-label="Burst preset for @${escapeHtml(streamer.slug)}">
+                                    <option value="">Choose burst preset</option>
+                                    ${presetsCache.filter(preset => preset.preset_type === "burst").map(preset => `
+                                        <option value="${preset.id}" ${Number(automationJob && automationJob.manualBurstPresetId) === Number(preset.id) ? "selected" : ""}>
+                                            ${escapeHtml(preset.name)} (${preset.comments.length})
+                                        </option>`).join("")}
+                                </select>
+                                <div class="input-with-unit">
+                                    <input class="streamer-burst-duration" data-streamer-id="${streamer.id}" type="number" min="5" max="300" value="30" aria-label="Burst duration for @${escapeHtml(streamer.slug)}">
+                                    <span>sec</span>
+                                </div>
+                                <button class="secondary-button streamer-burst-button" data-streamer-id="${streamer.id}" ${automationJob && automationJob.running && automationJob.streamLive ? "" : "disabled"}>
+                                    ${automationJob && Number(automationJob.manualBurstUntil || 0) > Date.now() ? "Bursting…" : "Burst now"}
+                                </button>
+                            </div>
+                            <button class="secondary-button open-stream-preview-button" data-streamer-id="${streamer.id}">
+                                Open stream
+                            </button>
                             <button class="secondary-button edit-streamer-comments-button" data-streamer-id="${streamer.id}">
                                 Comments
                             </button>
@@ -1886,6 +2192,21 @@ function renderStreamers() {
                 `;
             }
         ).join("");
+
+    streamerList.querySelectorAll(".open-stream-preview-button").forEach(button => {
+        button.addEventListener("click", () => {
+            const streamer = streamersCache.find(
+                item => Number(item.id) === Number(button.dataset.streamerId)
+            );
+            if (!streamer) return;
+
+            window.open(
+                `https://kick.com/${encodeURIComponent(streamer.slug)}`,
+                "_blank",
+                "noopener,noreferrer"
+            );
+        });
+    });
 
     streamerList.querySelectorAll(".active-sender-checkbox").forEach(checkbox => {
         checkbox.addEventListener("change", () => {
@@ -1975,7 +2296,11 @@ function renderStreamers() {
                     const result = await response.json();
                     if (!result.success) throw new Error(result.error);
                     await loadStreamers();
-                    showStreamerResult("Streamer setup saved.");
+                    showStreamerResult(
+                        result.hotReloaded
+                            ? "Streamer setup saved and active commenting updated without restart."
+                            : "Streamer setup saved."
+                    );
                 }
                 catch (error) {
                     showStreamerResult(error.message, "error");
@@ -2010,8 +2335,7 @@ function renderStreamers() {
                         .join("\n");
                     streamerCommentCountLabel.textContent =
                         `${(result.comments || []).length} comments`;
-                    streamerCommentsPanel.classList.remove("hidden-card");
-                    streamerCommentsPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+                    openCompactModal(streamerCommentsPanel, streamerCommentsInput);
                 }
                 catch (error) {
                     showStreamerResult(error.message, "error");
@@ -2052,11 +2376,14 @@ function renderStreamers() {
                     .filter(account => account.is_active_sender)
                     .map(account => accountSlotsCache.find(item => Number(item.id) === Number(account.slot_id)))
                     .filter(slot => slot && slot.connected && slot.enabled);
-                const preset = presetsCache.find(
-                    item => Number(item.id) === Number(streamer.preset_id)
+                const row = button.closest(".streamer-row");
+                const selectedPresetId = Number(row.querySelector(".streamer-preset-select").value);
+                const selectedBuffer = Number(row.querySelector(".streamer-buffer-input").value);
+                const selectedPreset = presetsCache.find(
+                    item => Number(item.id) === selectedPresetId
                 );
 
-                if (activeAccounts.length === 0 || !preset) {
+                if (activeAccounts.length === 0 || !selectedPreset) {
                     showStreamerResult("Choose at least one active sender and one comment preset, then save the setup.", "error");
                     return;
                 }
@@ -2067,7 +2394,12 @@ function renderStreamers() {
                     const startResponse = await fetch(
                         `/api/streamers/${streamer.id}/auto-start`,
                         {
-                            method: "POST"
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                                presetId: selectedPresetId,
+                                offlineBufferSeconds: selectedBuffer
+                            })
                         }
                     );
 
@@ -2097,7 +2429,12 @@ function renderStreamers() {
                     item => Number(item.id) === Number(button.dataset.streamerId)
                 );
 
-                if (!streamer || !confirm(`Delete streamer "${streamer.slug}"?`)) {
+                if (!streamer || !(await requestConfirmDialog({
+                    title: "Delete streamer?",
+                    description: `Delete @${streamer.slug} and its saved setup?`,
+                    confirmLabel: "Delete",
+                    danger: true
+                }))) {
                     return;
                 }
 
@@ -2116,6 +2453,47 @@ function renderStreamers() {
                 }
             });
         });
+
+    streamerList.querySelectorAll(".streamer-burst-button").forEach(button => {
+        button.addEventListener("click", async () => {
+            const streamerId = Number(button.dataset.streamerId);
+            const row = button.closest(".streamer-row");
+            const durationInput = row.querySelector(".streamer-burst-duration");
+            const presetSelect = row.querySelector(".streamer-burst-preset");
+            const durationSeconds = Math.floor(Number(durationInput.value));
+            const presetId = Number(presetSelect.value);
+
+            if (!presetId) {
+                showStreamerResult("Choose a separate preset for this burst.", "error");
+                return;
+            }
+
+            button.disabled = true;
+            try {
+                const response = await fetch(`/api/streamers/${streamerId}/burst`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ durationSeconds, presetId })
+                });
+                const result = await readApiJson(response, "Streamer burst");
+                button.textContent = "Bursting…";
+                showStreamerResult(
+                    `Burst preset "${result.presetName}" started for @${result.job.channel} for ${result.durationSeconds} seconds.`,
+                    "success"
+                );
+                await pollStatus();
+            }
+            catch (error) {
+                showStreamerResult(error.message, "error");
+            }
+            finally {
+                const job = lastStatus && Array.isArray(lastStatus.automationJobs)
+                    ? lastStatus.automationJobs.find(item => Number(item.streamerId) === streamerId)
+                    : null;
+                button.disabled = !(job && job.running && job.streamLive);
+            }
+        });
+    });
 }
 
 
@@ -2131,6 +2509,7 @@ async function loadStreamers() {
             ? result.streamers
             : [];
         renderStreamerSelect();
+        renderStreamerViewFilter();
         renderHistoryStreamerFilter();
         renderStreamers();
     }
@@ -2144,6 +2523,49 @@ async function loadStreamers() {
         showStreamerResult(error.message, "error");
     }
 }
+
+function renderStreamerViewFilter() {
+    if (!streamerViewFilter) return;
+    const previous = streamerViewFilter.value;
+    const sorted = streamersCache.filter(streamer => !streamerLiveOnly || streamer.last_status === "live").sort((a, b) => {
+        const liveDifference = Number(b.last_status === "live") - Number(a.last_status === "live");
+        return liveDifference || String(a.slug).localeCompare(String(b.slug));
+    });
+    streamerViewFilter.innerHTML = `
+        <option value="">All streamers</option>
+        ${sorted.map(streamer => `<option value="${streamer.id}">${streamer.last_status === "live" ? "LIVE · " : ""}@${escapeHtml(streamer.slug)}</option>`).join("")}
+    `;
+    if (sorted.some(streamer => String(streamer.id) === previous)) streamerViewFilter.value = previous;
+}
+
+streamerViewFilter?.addEventListener("change", () => {
+    streamerCurrentPage = 1;
+    renderStreamers();
+});
+
+liveStreamersOnlyButton?.addEventListener("click", () => {
+    streamerLiveOnly = !streamerLiveOnly;
+    streamerCurrentPage = 1;
+    liveStreamersOnlyButton.classList.toggle("active", streamerLiveOnly);
+    liveStreamersOnlyButton.setAttribute("aria-pressed", String(streamerLiveOnly));
+    liveStreamersOnlyButton.innerHTML = `<span class="live-now-dot" aria-hidden="true"></span>${streamerLiveOnly ? "Showing live" : "Live now"}`;
+    if (streamerLiveOnly) streamerViewFilter.value = "";
+    renderStreamerViewFilter();
+    streamerViewFilter.dispatchEvent(new Event("change", { bubbles: true }));
+});
+
+previousStreamerPageButton?.addEventListener("click", () => {
+    if (streamerCurrentPage <= 1) return;
+    streamerCurrentPage -= 1;
+    renderStreamers();
+    streamerList.scrollIntoView({ behavior: "smooth", block: "start" });
+});
+
+nextStreamerPageButton?.addEventListener("click", () => {
+    streamerCurrentPage += 1;
+    renderStreamers();
+    streamerList.scrollIntoView({ behavior: "smooth", block: "start" });
+});
 
 function renderHistoryStreamerFilter() {
     const previous = historyStreamerFilter.value;
@@ -2202,6 +2624,7 @@ async function refreshStreamerStatuses(
         const result = await response.json();
         if (!result.success) throw new Error(result.error);
         streamersCache = result.streamers || [];
+        renderStreamerViewFilter();
         renderStreamers();
         if (!quiet) showStreamerResult("Streamer statuses refreshed.");
     }
@@ -2217,9 +2640,11 @@ async function refreshStreamerStatuses(
 addStreamerButton.addEventListener(
     "click",
     async () => {
-        const input = prompt(
-            "Enter a Kick streamer name or channel URL:"
-        );
+        const input = await requestTextDialog({
+            title: "Add streamer",
+            description: "Enter a Kick channel name or URL.",
+            label: "Streamer"
+        });
 
         if (input === null) return;
 
@@ -2304,8 +2729,12 @@ streamerCommentsInput.addEventListener("input", () => {
 });
 
 closeStreamerCommentsButton.addEventListener("click", () => {
-    streamerCommentsPanel.classList.add("hidden-card");
+    closeCompactModal(streamerCommentsPanel);
     activeStreamerForComments = null;
+});
+
+closeDistributionButton.addEventListener("click", () => {
+    closeCompactModal(distributionPanel);
 });
 
 saveStreamerCommentsButton.addEventListener("click", async () => {
@@ -2447,11 +2876,12 @@ async function removeAccountSlot(
         return;
     }
 
-    if (
-        !confirm(
-            `Delete account slot "${slot.label}"?`
-        )
-    ) {
+    if (!(await requestConfirmDialog({
+        title: "Delete account?",
+        description: `Delete account slot "${slot.label}"?`,
+        confirmLabel: "Delete",
+        danger: true
+    }))) {
         return;
     }
 
@@ -2748,16 +3178,41 @@ async function loadPresets() {
     try {
         const response = await fetch("/api/presets", { cache: "no-store" });
         const result = await readApiJson(response, "Preset");
-        presetsCache = Array.isArray(result.presets) ? result.presets : [];
+        presetsCache = Array.isArray(result.presets)
+            ? result.presets.map(preset => ({
+                ...preset,
+                preset_type:
+                    preset.preset_type === "burst" ||
+                    (!preset.preset_type && preset.distribution_mode === "burst")
+                        ? "burst"
+                        : "regular"
+            }))
+            : [];
         presetCount.textContent = presetsCache.length;
+        renderSimulationPresetOptions();
 
         presetsList.innerHTML = presetsCache.length > 0
             ? presetsCache.map(preset => `
                 <div class="preset-row">
                     <div class="preset-main">
                         <div class="preset-name">${escapeHtml(preset.name)}</div>
-                        <div class="preset-meta">
-                            ${preset.comments.length} comments · ${escapeHtml(preset.mode)} · ${escapeHtml(preset.distribution_mode || "rotate")} · ${Number(preset.min_delay)}-${Number(preset.max_delay)} sec
+                        <div class="preset-meta">${preset.comments.length} comments · ${preset.preset_type === "burst" ? "Burst only" : "Regular"}</div>
+                        <div class="preset-mode-controls">
+                            <label>
+                                <span>Comment order</span>
+                                <select class="preset-order-select" data-preset-id="${preset.id}" ${preset.preset_type === "burst" ? "disabled" : ""}>
+                                    <option value="random" ${preset.mode === "random" ? "selected" : ""}>Random</option>
+                                    <option value="sequential" ${preset.mode === "sequential" ? "selected" : ""}>Sequential</option>
+                                </select>
+                            </label>
+                            <label>
+                                <span>Distribution</span>
+                                <select class="preset-distribution-select" data-preset-id="${preset.id}" ${preset.preset_type === "burst" ? "disabled" : ""}>
+                                    <option value="rotate" ${(preset.distribution_mode || "rotate") === "rotate" ? "selected" : ""}>Rotate accounts</option>
+                                    <option value="split" ${preset.distribution_mode === "split" ? "selected" : ""}>Split by account</option>
+                                    <option value="burst" ${preset.distribution_mode === "burst" ? "selected" : ""}>Controlled burst</option>
+                                </select>
+                            </label>
                         </div>
                     </div>
                     <div class="preset-actions">
@@ -2767,11 +3222,16 @@ async function loadPresets() {
                 </div>`).join("")
             : `<div class="empty">No saved comment presets.</div>`;
 
+        paginateRenderedList(presetsList, "presets", ".preset-row", 4);
+
         presetsList.querySelectorAll(".use-preset-button").forEach(button => {
             button.addEventListener("click", () => {
                 const preset = presetsCache.find(item => Number(item.id) === Number(button.dataset.presetId));
                 if (!preset) return;
                 commentsInput.value = preset.comments.join("\n");
+                activeEditingPresetId = Number(preset.id);
+                presetTypeSelect.value = preset.preset_type === "burst" ? "burst" : "regular";
+                presetEditorTitle.textContent = `Edit ${preset.name}`;
                 modeSelect.value = preset.mode;
                 distributionModeSelect.value = preset.distribution_mode || "rotate";
                 burstSizeInput.value = preset.burst_size || 3;
@@ -2781,15 +3241,67 @@ async function loadPresets() {
                 maxDelay.value = preset.max_delay;
                 updateCommentCount();
                 updateCommentDistributionPreview();
-                document.querySelector('[data-target="commentingPage"]').click();
+                savePresetButton.textContent = "Update Preset";
+                openCompactModal(presetEditorPanel, commentsInput);
+            });
+        });
+
+        presetsList.querySelectorAll(".preset-order-select, .preset-distribution-select").forEach(select => {
+            select.addEventListener("change", async () => {
+                const preset = presetsCache.find(item => Number(item.id) === Number(select.dataset.presetId));
+                if (!preset) return;
+                const row = select.closest(".preset-row");
+                const order = row.querySelector(".preset-order-select").value;
+                const distribution = row.querySelector(".preset-distribution-select").value;
+                select.disabled = true;
+                try {
+                    const response = await fetch("/api/presets", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                            id: preset.id,
+                            name: preset.name,
+                            presetType: preset.preset_type === "burst" ? "burst" : "regular",
+                            comments: preset.comments,
+                            mode: order,
+                            distributionMode: distribution,
+                            burstSize: preset.burst_size,
+                            burstGapSeconds: preset.burst_gap_seconds,
+                            avoidRepeats: preset.avoid_repeats,
+                            minDelay: preset.min_delay,
+                            maxDelay: preset.max_delay
+                        })
+                    });
+                    await readApiJson(response, "Preset");
+                    preset.mode = order;
+                    preset.distribution_mode = distribution;
+                    showMessage(`Preset "${preset.name}" mode updated.`, "success");
+                }
+                catch (error) {
+                    showMessage(error.message, "error");
+                    await loadPresets();
+                }
+                finally {
+                    select.disabled = false;
+                }
             });
         });
 
         presetsList.querySelectorAll(".delete-preset-button").forEach(button => {
             button.addEventListener("click", async () => {
-                if (!confirm("Delete this comment preset?")) return;
-                const response = await fetch(`/api/presets/${button.dataset.presetId}`, { method: "DELETE" });
+                if (!(await requestConfirmDialog({
+                    title: "Delete preset?",
+                    description: "This comment preset will be permanently removed.",
+                    confirmLabel: "Delete",
+                    danger: true
+                }))) return;
+                const deletedPresetId = Number(button.dataset.presetId);
+                const response = await fetch(`/api/presets/${deletedPresetId}`, { method: "DELETE" });
                 const result = await readApiJson(response, "Preset");
+                if (Number(activeEditingPresetId) === deletedPresetId) {
+                    activeEditingPresetId = null;
+                    savePresetButton.textContent = "Save Preset";
+                }
                 await loadPresets();
             });
         });
@@ -2798,21 +3310,31 @@ async function loadPresets() {
     }
     catch (error) {
         presetsList.innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
+        paginateRenderedList(presetsList, "presets", ".preset-row", 4);
     }
 }
 
 savePresetButton.addEventListener("click", async () => {
     const comments = getComments();
     if (comments.length === 0) return showMessage("Add comments first.", "error");
-    const name = prompt("Preset name:");
+    const editingPreset = presetsCache.find(
+        preset => Number(preset.id) === Number(activeEditingPresetId)
+    );
+    const name = await requestTextDialog({
+        title: editingPreset ? "Update preset" : "Save preset",
+        description: editingPreset ? "Rename this preset or keep its current name." : "Give this comment preset a clear name.",
+        label: "Preset name",
+        value: editingPreset ? editingPreset.name : ""
+    });
     if (!name || !name.trim()) return;
-
     try {
         const response = await fetch("/api/presets", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
+                id: editingPreset ? editingPreset.id : null,
                 name: name.trim(),
+                presetType: presetTypeSelect.value,
                 comments,
                 mode: modeSelect.value,
                 distributionMode: distributionModeSelect.value,
@@ -2824,15 +3346,215 @@ savePresetButton.addEventListener("click", async () => {
             })
         });
         const result = await readApiJson(response, "Preset");
+        activeEditingPresetId = null;
+        savePresetButton.textContent = "Save Preset";
+        closeCompactModal(presetEditorPanel);
         await loadPresets();
-        showMessage(`Preset "${name.trim()}" saved.`, "success");
+        showMessage(
+            editingPreset
+                ? `Preset "${name.trim()}" updated.`
+                : `Preset "${name.trim()}" saved.`,
+            "success"
+        );
     }
     catch (error) {
         showMessage(error.message, "error");
     }
 });
 
+newPresetButton.addEventListener("click", () => {
+    activeEditingPresetId = null;
+    presetEditorTitle.textContent = "New comment preset";
+    savePresetButton.textContent = "Save Preset";
+    commentsInput.value = "";
+    presetTypeSelect.value = "regular";
+    modeSelect.value = "random";
+    distributionModeSelect.value = "rotate";
+    avoidRepeats.checked = true;
+    burstSizeInput.value = "3";
+    burstGapInput.value = "3";
+    minDelay.value = "5";
+    maxDelay.value = "5";
+    updateCommentCount();
+    updateCommentDistributionPreview();
+    openCompactModal(presetEditorPanel, commentsInput);
+});
+
+closePresetEditorButton.addEventListener("click", () => {
+    closeCompactModal(presetEditorPanel);
+});
+
 refreshPresetsButton.addEventListener("click", loadPresets);
+
+let simulationTimer = null;
+let simulationState = null;
+
+function selectedSimulationPreset() {
+    return presetsCache.find(item => Number(item.id) === Number(simulationPresetSelect.value));
+}
+
+function renderSimulationPresetOptions() {
+    if (!simulationPresetSelect) return;
+    const currentValue = simulationPresetSelect.value;
+    simulationPresetSelect.innerHTML = presetsCache.length
+        ? presetsCache.map(preset => `<option value="${preset.id}">${escapeHtml(preset.name)}</option>`).join("")
+        : `<option value="">No saved presets</option>`;
+    if (presetsCache.some(preset => String(preset.id) === currentValue)) {
+        simulationPresetSelect.value = currentValue;
+    } else if (presetsCache.length) {
+        simulationPresetSelect.value = String(presetsCache[0].id);
+    }
+    const selected = selectedSimulationPreset();
+    if (simulationPresetPickerButton) {
+        simulationPresetPickerButton.querySelector("span").textContent = selected ? selected.name : "No saved presets";
+        simulationPresetPickerButton.disabled = presetsCache.length === 0;
+    }
+    renderSimulationConfigPreview();
+}
+
+function renderSimulationConfigPreview() {
+    if (!simulationConfigPreview) return;
+    const preset = selectedSimulationPreset();
+    if (!preset) {
+        simulationConfigPreview.innerHTML = `<div class="empty">Save a comment preset before running a test.</div>`;
+        startSimulationButton.disabled = true;
+        return;
+    }
+    startSimulationButton.disabled = Boolean(simulationTimer);
+    simulationConfigPreview.innerHTML = `
+        <div><span>Comments</span><strong>${preset.comments.length}</strong></div>
+        <div><span>Order</span><strong>${escapeHtml(preset.mode)}</strong></div>
+        <div><span>Distribution</span><strong>${escapeHtml(preset.distribution_mode || "rotate")}</strong></div>
+        <div><span>Delay</span><strong>${Number(preset.min_delay)}–${Number(preset.max_delay)}s</strong></div>`;
+}
+
+function simulationRandomDelay(preset) {
+    const min = Math.max(1, Number(preset.min_delay) || 5);
+    const max = Math.max(min, Number(preset.max_delay) || min);
+    return min + Math.floor(Math.random() * (max - min + 1));
+}
+
+function pickSimulationComment(preset, accountIndex) {
+    let pool = preset.comments;
+    if (preset.distribution_mode === "split") {
+        pool = preset.comments.filter((_, index) => index % simulationState.accountCount === accountIndex);
+    }
+    if (!pool.length) return "";
+    if (preset.distribution_mode === "burst") {
+        return pool[Math.floor(Math.random() * pool.length)];
+    }
+    if (preset.mode === "sequential") {
+        const key = preset.distribution_mode === "split" ? String(accountIndex) : "all";
+        const index = simulationState.commentIndexes[key] || 0;
+        simulationState.commentIndexes[key] = index + 1;
+        return pool[index % pool.length];
+    }
+    if (pool.length === 1) return pool[0];
+    let comment = pool[Math.floor(Math.random() * pool.length)];
+    if (preset.avoid_repeats !== false && comment === simulationState.lastComment) {
+        const alternatives = pool.filter(item => item !== simulationState.lastComment);
+        if (alternatives.length) comment = alternatives[Math.floor(Math.random() * alternatives.length)];
+    }
+    return comment;
+}
+
+function finishSimulation(label = "COMPLETE") {
+    if (simulationTimer) clearInterval(simulationTimer);
+    simulationTimer = null;
+    simulationStatus.textContent = label;
+    simulationStatus.className = `status-pill ${label === "COMPLETE" ? "running" : "stopped"}`;
+    startSimulationButton.disabled = !selectedSimulationPreset();
+    stopSimulationButton.disabled = true;
+}
+
+function runSimulationTick() {
+    if (!simulationState) return;
+    simulationState.elapsed += 1;
+    simulationClock.textContent = `${simulationState.elapsed}s`;
+    if (simulationState.elapsed >= simulationState.duration) {
+        finishSimulation();
+        return;
+    }
+    if (simulationState.elapsed < simulationState.nextAt) return;
+
+    const preset = simulationState.preset;
+    const accountIndex = simulationState.accountIndex % simulationState.accountCount;
+    const comment = pickSimulationComment(preset, accountIndex);
+    if (comment) {
+        simulationState.sent += 1;
+        simulationState.usedAccounts.add(accountIndex);
+        simulationState.lastComment = comment;
+        simulationSentCount.textContent = simulationState.sent;
+        simulationAccountsUsed.textContent = simulationState.usedAccounts.size;
+        const row = document.createElement("div");
+        row.className = "simulation-log-row";
+        row.innerHTML = `<time>${simulationState.elapsed}s</time><strong>Account ${accountIndex + 1}</strong><span>${escapeHtml(comment)}</span>`;
+        simulationLog.prepend(row);
+        while (simulationLog.children.length > 150) simulationLog.lastElementChild.remove();
+    }
+
+    if (preset.distribution_mode === "burst" && simulationState.burstRemaining > 1) {
+        simulationState.burstRemaining -= 1;
+        simulationState.nextAt += Math.max(1, Number(preset.burst_gap_seconds) || 3);
+    }
+    else {
+        simulationState.accountIndex = (accountIndex + 1) % simulationState.accountCount;
+        simulationState.burstRemaining = Math.max(1, Number(preset.burst_size) || 3);
+        simulationState.nextAt += simulationRandomDelay(preset);
+    }
+}
+
+simulationPresetSelect?.addEventListener("change", renderSimulationConfigPreview);
+simulationPresetPickerButton?.addEventListener("click", async () => {
+    const value = await requestChoiceDialog({
+        title: "Choose a saved preset",
+        description: "Select the comments to use for this test run.",
+        selectedValue: simulationPresetSelect.value,
+        options: presetsCache.map(preset => ({
+            value: preset.id,
+            label: preset.name,
+            meta: `${preset.comments.length} comments`
+        }))
+    });
+    if (value === null) return;
+    simulationPresetSelect.value = value;
+    simulationPresetSelect.dispatchEvent(new Event("change"));
+    const selected = selectedSimulationPreset();
+    simulationPresetPickerButton.querySelector("span").textContent = selected ? selected.name : "Choose saved preset";
+});
+
+startSimulationButton?.addEventListener("click", () => {
+    const preset = selectedSimulationPreset();
+    if (!preset || !preset.comments.length) return showMessage("Choose a preset with comments.", "error");
+    const accountCount = Math.max(1, Math.min(50, Number(simulationAccountCount.value) || 1));
+    const duration = Math.max(10, Math.min(3600, Number(simulationDuration.value) || 120));
+    simulationAccountCount.value = accountCount;
+    simulationDuration.value = duration;
+    simulationState = {
+        preset,
+        accountCount,
+        duration,
+        elapsed: 0,
+        nextAt: simulationRandomDelay(preset),
+        accountIndex: 0,
+        commentIndexes: {},
+        lastComment: "",
+        burstRemaining: Math.max(1, Number(preset.burst_size) || 3),
+        sent: 0,
+        usedAccounts: new Set()
+    };
+    simulationClock.textContent = "0s";
+    simulationSentCount.textContent = "0";
+    simulationAccountsUsed.textContent = "0";
+    simulationLog.innerHTML = "";
+    simulationStatus.textContent = "RUNNING";
+    simulationStatus.className = "status-pill running";
+    startSimulationButton.disabled = true;
+    stopSimulationButton.disabled = false;
+    simulationTimer = setInterval(runSimulationTick, 50);
+});
+
+stopSimulationButton?.addEventListener("click", () => finishSimulation("STOPPED"));
 
 async function loadHistory() {
     try {
@@ -2853,6 +3575,7 @@ async function loadHistory() {
                     <h3>No runs yet</h3>
                     <p>Auto-comment activity will appear here.</p>
                 </div>`;
+            paginateRenderedList(historyList, "history", ".history-row", 6);
             return;
         }
 
@@ -2882,6 +3605,8 @@ async function loadHistory() {
                 </button>
             </div>`).join("");
 
+        paginateRenderedList(historyList, "history", ".history-row", 6);
+
         historyList.querySelectorAll(".view-history-messages-button").forEach(button => {
             button.addEventListener("click", () => {
                 loadHistoryMessages(Number(button.dataset.runId), button.dataset.channel);
@@ -2890,6 +3615,7 @@ async function loadHistory() {
     }
     catch (error) {
         historyList.innerHTML = `<div class="empty">${escapeHtml(error.message || "Could not load history.")}</div>`;
+        paginateRenderedList(historyList, "history", ".history-row", 6);
     }
 }
 
@@ -2913,8 +3639,7 @@ async function loadHistoryMessages(runId, channel) {
                 </div>`).join("")
             : `<div class="empty">No messages recorded for this run.</div>`;
 
-        historyMessagesCard.classList.remove("hidden-card");
-        historyMessagesCard.scrollIntoView({ behavior: "smooth", block: "start" });
+        openCompactModal(historyMessagesCard, closeHistoryMessagesButton);
     }
     catch (error) {
         showMessage(error.message, "error");
@@ -2925,16 +3650,21 @@ refreshHistoryButton.addEventListener("click", loadHistory);
 historyStreamerFilter.addEventListener("change", loadHistory);
 
 closeHistoryMessagesButton.addEventListener("click", () => {
-    historyMessagesCard.classList.add("hidden-card");
+    closeCompactModal(historyMessagesCard);
 });
 
 clearHistoryButton.addEventListener("click", async () => {
-    if (!confirm("Clear all run history and recorded messages?")) return;
+    if (!(await requestConfirmDialog({
+        title: "Clear run history?",
+        description: "All run history and recorded messages will be permanently removed.",
+        confirmLabel: "Clear history",
+        danger: true
+    }))) return;
     try {
         const response = await fetch("/api/history", { method: "DELETE" });
         const result = await response.json();
         if (!result.success) throw new Error(result.error);
-        historyMessagesCard.classList.add("hidden-card");
+        closeCompactModal(historyMessagesCard);
         await loadHistory();
         showMessage("Run history cleared.", "success");
     }
@@ -2954,6 +3684,7 @@ function renderLogs(logs) {
                     No activity yet.
                 </div>
             `;
+        paginateRenderedList(logsContainer, "activity", ".log-row", 8);
         return;
     }
 
@@ -2985,6 +3716,7 @@ function renderLogs(logs) {
                 `;
             })
             .join("");
+    paginateRenderedList(logsContainer, "activity", ".log-row", 8);
 }
 
 function renderStatus(status) {
@@ -3006,9 +3738,29 @@ function renderStatus(status) {
                 ? status.automationJobs.find(item => Number(item.streamerId) === Number(streamer.id))
                 : null;
             button.textContent = job ? automationJobButtonLabel(job) : "Enable auto-detect";
-            button.title = job && job.lastError ? job.lastError : "";
+            button.title = job ? (job.lastError || "") : "";
+            if (job && job.presetId) {
+                const row = button.closest(".streamer-row");
+                const presetSelect = row && row.querySelector(".streamer-preset-select");
+                if (presetSelect && [...presetSelect.options].some(option => Number(option.value) === Number(job.presetId))) {
+                    presetSelect.value = String(job.presetId);
+                    presetSelect.dispatchEvent(new Event("change", { bubbles: true }));
+                }
+            }
             button.classList.toggle("primary-button", !isActive);
             button.classList.toggle("danger-button", isActive);
+
+            const row = button.closest(".streamer-row");
+            const burstButton = row && row.querySelector(".streamer-burst-button");
+            const burstInput = row && row.querySelector(".streamer-burst-duration");
+            const burstPreset = row && row.querySelector(".streamer-burst-preset");
+            if (burstButton) {
+                const bursting = Boolean(job && Number(job.manualBurstUntil || 0) > Date.now());
+                burstButton.textContent = bursting ? "Bursting…" : "Burst now";
+                burstButton.disabled = !(job && job.running && job.streamLive) || bursting;
+                if (burstInput) burstInput.disabled = bursting;
+                if (burstPreset) burstPreset.disabled = bursting;
+            }
         });
 
     const running = Boolean(status.running);
@@ -3118,6 +3870,25 @@ async function pollStatus() {
 }
 
 checkUrlMessage();
+
+fetch("/api/auth/status", { cache: "no-store" })
+    .then(response => response.json())
+    .then(result => {
+        if (!result.authenticated) return window.location.replace("/login");
+        if (signedInUsername) signedInUsername.textContent = result.user.username;
+    })
+    .catch(() => {});
+
+logoutButton?.addEventListener("click", async () => {
+    logoutButton.disabled = true;
+    try {
+        await fetch("/api/auth/logout", { method: "POST" });
+    }
+    finally {
+        window.location.replace("/login");
+    }
+});
+
 restoreForm();
 loadAccounts();
 loadPresets();

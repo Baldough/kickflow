@@ -47,18 +47,29 @@ db.exec(`
         updated_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS app_users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        password_hash TEXT NOT NULL,
+        password_salt TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        last_login_at INTEGER
+    );
+
     CREATE TABLE IF NOT EXISTS presets (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL UNIQUE,
+        preset_type TEXT NOT NULL DEFAULT 'regular',
         channel TEXT NOT NULL DEFAULT '',
+        category_match TEXT NOT NULL DEFAULT '',
         comments_json TEXT NOT NULL,
         mode TEXT NOT NULL DEFAULT 'random',
         distribution_mode TEXT NOT NULL DEFAULT 'rotate',
         burst_size INTEGER NOT NULL DEFAULT 3,
         burst_gap_seconds INTEGER NOT NULL DEFAULT 3,
         avoid_repeats INTEGER NOT NULL DEFAULT 1,
-        min_delay INTEGER NOT NULL DEFAULT 30,
-        max_delay INTEGER NOT NULL DEFAULT 90,
+        min_delay INTEGER NOT NULL DEFAULT 5,
+        max_delay INTEGER NOT NULL DEFAULT 5,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
     );
@@ -104,6 +115,9 @@ db.exec(`
         last_status TEXT NOT NULL DEFAULT 'unknown',
         last_title TEXT,
         last_viewer_count INTEGER,
+        last_category_id INTEGER,
+        last_category_name TEXT,
+        last_tags_json TEXT,
         last_checked_at INTEGER,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
@@ -274,6 +288,15 @@ if (
     `);
 }
 
+if (!hasColumn("presets", "category_match")) {
+    db.exec(`ALTER TABLE presets ADD COLUMN category_match TEXT NOT NULL DEFAULT ''`);
+}
+
+if (!hasColumn("presets", "preset_type")) {
+    db.exec(`ALTER TABLE presets ADD COLUMN preset_type TEXT NOT NULL DEFAULT 'regular'`);
+    db.exec(`UPDATE presets SET preset_type = 'burst' WHERE distribution_mode = 'burst'`);
+}
+
 if (!hasColumn("streamers", "account_slot_id")) {
     db.exec(`ALTER TABLE streamers ADD COLUMN account_slot_id INTEGER`);
 }
@@ -324,6 +347,18 @@ if (!hasColumn("streamers", "auto_comment_enabled")) {
 
 if (!hasColumn("streamers", "offline_buffer_seconds")) {
     db.exec(`ALTER TABLE streamers ADD COLUMN offline_buffer_seconds INTEGER NOT NULL DEFAULT 180`);
+}
+
+if (!hasColumn("streamers", "last_category_id")) {
+    db.exec(`ALTER TABLE streamers ADD COLUMN last_category_id INTEGER`);
+}
+
+if (!hasColumn("streamers", "last_category_name")) {
+    db.exec(`ALTER TABLE streamers ADD COLUMN last_category_name TEXT`);
+}
+
+if (!hasColumn("streamers", "last_tags_json")) {
+    db.exec(`ALTER TABLE streamers ADD COLUMN last_tags_json TEXT`);
 }
 
 
@@ -397,85 +432,6 @@ db.exec(`
     CREATE INDEX IF NOT EXISTS idx_streamer_assignments_streamer
     ON streamer_comment_assignments(streamer_id);
 `);
-
-/*
-Backfill the new account-slot model from already connected
-Kick accounts so Step 9 works with the user's existing database.
-*/
-const existingAccountsForSlots =
-    db.prepare(`
-        SELECT
-            id,
-            name,
-            custom_label
-        FROM accounts
-        ORDER BY id ASC
-    `).all();
-
-const insertSlotBackfill =
-    db.prepare(`
-        INSERT OR IGNORE INTO account_slots (
-            label,
-            account_id,
-            enabled,
-            callback_name,
-            created_at,
-            updated_at
-        )
-        VALUES (?, ?, 1, 'Default', ?, ?)
-    `);
-
-for (
-    const account
-    of existingAccountsForSlots
-) {
-    const existingSlot =
-        db.prepare(`
-            SELECT id
-            FROM account_slots
-            WHERE account_id = ?
-        `).get(account.id);
-
-    if (existingSlot) {
-        continue;
-    }
-
-    const baseLabel =
-        String(
-            account.custom_label ||
-            account.name ||
-            `Account ${account.id}`
-        ).trim();
-
-    let label =
-        baseLabel;
-
-    let suffix =
-        2;
-
-    while (
-        db.prepare(`
-            SELECT id
-            FROM account_slots
-            WHERE label = ?
-        `).get(label)
-    ) {
-        label =
-            `${baseLabel} ${suffix}`;
-
-        suffix += 1;
-    }
-
-    const now =
-        Date.now();
-
-    insertSlotBackfill.run(
-        label,
-        account.id,
-        now,
-        now
-    );
-}
 
 /*
 Backfill old Step 8 monitors into the new Streamers model.
@@ -659,6 +615,43 @@ function getAccounts() {
     `).all();
 }
 
+function createAppUser(username, passwordHash, passwordSalt) {
+    const result = db.prepare(`
+        INSERT INTO app_users (
+            username,
+            password_hash,
+            password_salt,
+            created_at
+        ) VALUES (?, ?, ?, ?)
+    `).run(username, passwordHash, passwordSalt, Date.now());
+
+    return getAppUserById(result.lastInsertRowid);
+}
+
+function getAppUserById(id) {
+    return db.prepare(`
+        SELECT id, username, password_hash, password_salt, created_at, last_login_at
+        FROM app_users
+        WHERE id = ?
+    `).get(id);
+}
+
+function getAppUserByUsername(username) {
+    return db.prepare(`
+        SELECT id, username, password_hash, password_salt, created_at, last_login_at
+        FROM app_users
+        WHERE username = ? COLLATE NOCASE
+    `).get(username);
+}
+
+function updateAppUserLogin(id) {
+    return db.prepare(`
+        UPDATE app_users
+        SET last_login_at = ?
+        WHERE id = ?
+    `).run(Date.now(), id);
+}
+
 function getAccountById(
     id
 ) {
@@ -783,6 +776,11 @@ function mapPreset(
     return {
         ...row,
 
+        preset_type:
+            row.preset_type === "burst"
+                ? "burst"
+                : "regular",
+
         comments,
 
         avoid_repeats:
@@ -797,6 +795,7 @@ function getPresets() {
         SELECT
             p.id,
             p.name,
+            p.preset_type,
             p.account_id,
             p.channel,
             p.comments_json,
@@ -847,11 +846,55 @@ function savePreset(
     const now =
         Date.now();
 
+    const presetId = Number(preset.id);
+
+    if (Number.isInteger(presetId) && presetId > 0) {
+        const result = db.prepare(`
+            UPDATE presets
+            SET
+                name = ?,
+                preset_type = ?,
+                account_id = ?,
+                channel = ?,
+                category_match = ?,
+                comments_json = ?,
+                mode = ?,
+                distribution_mode = ?,
+                burst_size = ?,
+                burst_gap_seconds = ?,
+                avoid_repeats = ?,
+                min_delay = ?,
+                max_delay = ?,
+                updated_at = ?
+            WHERE id = ?
+        `).run(
+            preset.name,
+            preset.preset_type === "burst" ? "burst" : "regular",
+            preset.account_id || null,
+            preset.channel || "",
+            String(preset.category_match || "").trim().slice(0, 300),
+            JSON.stringify(preset.comments || []),
+            preset.mode || "random",
+            preset.distribution_mode || "rotate",
+            Math.max(1, Math.min(10, Number(preset.burst_size) || 3)),
+            Math.max(3, Math.min(30, Number(preset.burst_gap_seconds) || 3)),
+            preset.avoid_repeats ? 1 : 0,
+            preset.min_delay,
+            preset.max_delay,
+            now,
+            presetId
+        );
+
+        return result.changes > 0 ? { id: presetId } : null;
+    }
+
     db.prepare(`
         INSERT INTO presets (
             name,
+            preset_type,
             account_id,
             channel,
+            category_match,
             comments_json,
             mode,
             distribution_mode,
@@ -864,12 +907,14 @@ function savePreset(
             updated_at
         )
         VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
         )
         ON CONFLICT(name)
         DO UPDATE SET
             account_id = excluded.account_id,
+            preset_type = excluded.preset_type,
             channel = excluded.channel,
+            category_match = excluded.category_match,
             comments_json = excluded.comments_json,
             mode = excluded.mode,
             distribution_mode = excluded.distribution_mode,
@@ -882,11 +927,15 @@ function savePreset(
     `).run(
         preset.name,
 
+        preset.preset_type === "burst" ? "burst" : "regular",
+
         preset.account_id ||
             null,
 
         preset.channel ||
             "",
+
+        String(preset.category_match || "").trim().slice(0, 300),
 
         JSON.stringify(
             preset.comments ||
@@ -1139,10 +1188,29 @@ function getActivityLogs(limit = 500) {
             cm.*,
             cr.streamer_id,
             cr.id AS history_run_id,
-            COALESCE(st.slug, cr.channel) AS streamer_slug
+            cr.account_name AS run_account_name,
+            cr.account_label AS run_account_label,
+            cr.mode AS run_mode,
+            cr.min_delay AS run_min_delay,
+            cr.max_delay AS run_max_delay,
+            cr.comment_count AS run_comment_count,
+            cr.sent_count AS run_sent_count,
+            cr.error_count AS run_error_count,
+            cr.started_at AS run_started_at,
+            cr.ended_at AS run_ended_at,
+            cr.stop_reason AS run_stop_reason,
+            COALESCE(st.slug, cr.channel) AS streamer_slug,
+            st.last_status AS streamer_status,
+            st.last_title AS streamer_title,
+            st.last_viewer_count AS streamer_viewer_count,
+            a.kick_user_id AS account_kick_user_id,
+            a.profile_picture AS account_profile_picture,
+            slots.label AS account_slot_label
         FROM comment_messages cm
         INNER JOIN comment_runs cr ON cr.id = cm.run_id
         LEFT JOIN streamers st ON st.id = cr.streamer_id
+        LEFT JOIN accounts a ON a.id = cm.account_id
+        LEFT JOIN account_slots slots ON slots.account_id = cm.account_id
         ORDER BY cm.created_at DESC, cm.id DESC
         LIMIT ?
     `).all(safeLimit);
@@ -1658,10 +1726,39 @@ function updateAccountSlotCredentials(
 function deleteAccountSlot(
     id
 ) {
-    return db.prepare(`
-        DELETE FROM account_slots
-        WHERE id = ?
-    `).run(id);
+    return db.transaction(() => {
+        const slot = db.prepare(`
+            SELECT account_id
+            FROM account_slots
+            WHERE id = ?
+        `).get(id);
+
+        const result = db.prepare(`
+            DELETE FROM account_slots
+            WHERE id = ?
+        `).run(id);
+
+        if (slot?.account_id) {
+            /* Keep comment_runs and comment_messages as historical audit data. */
+            db.prepare(`
+                UPDATE presets
+                SET account_id = NULL
+                WHERE account_id = ?
+            `).run(slot.account_id);
+
+            db.prepare(`
+                DELETE FROM monitored_streamers
+                WHERE account_id = ?
+            `).run(slot.account_id);
+
+            db.prepare(`
+                DELETE FROM accounts
+                WHERE id = ?
+            `).run(slot.account_id);
+        }
+
+        return result;
+    })();
 }
 
 function getConnectedAccountSlots() {
@@ -1787,6 +1884,17 @@ function getStreamers() {
                     row.enabled
                 ),
 
+            last_tags:
+                (() => {
+                    try {
+                        const parsed = JSON.parse(row.last_tags_json || "[]");
+                        return Array.isArray(parsed) ? parsed : [];
+                    }
+                    catch (_) {
+                        return [];
+                    }
+                })(),
+
             assigned_accounts:
                 getStreamerAssignedSlots(
                     row.id
@@ -1816,6 +1924,17 @@ function getStreamerById(
             Boolean(
                 row.enabled
             ),
+
+        last_tags:
+            (() => {
+                try {
+                    const parsed = JSON.parse(row.last_tags_json || "[]");
+                    return Array.isArray(parsed) ? parsed : [];
+                }
+                catch (_) {
+                    return [];
+                }
+            })(),
 
         assigned_accounts:
             getStreamerAssignedSlots(
@@ -1867,15 +1986,28 @@ function updateStreamerStatus(
     {
         status,
         title,
-        viewerCount
+        viewerCount,
+        categoryId,
+        categoryName,
+        tags
     }
 ) {
+    const normalizedTags = Array.isArray(tags)
+        ? tags
+            .map(item => String(item || "").trim())
+            .filter(Boolean)
+            .slice(0, 20)
+        : [];
+
     return db.prepare(`
         UPDATE streamers
         SET
             last_status = ?,
             last_title = ?,
             last_viewer_count = ?,
+            last_category_id = ?,
+            last_category_name = ?,
+            last_tags_json = ?,
             last_checked_at = ?,
             updated_at = ?
         WHERE id = ?
@@ -1895,6 +2027,16 @@ function updateStreamerStatus(
                 viewerCount
             )
             : null,
+
+        Number.isFinite(Number(categoryId))
+            ? Number(categoryId)
+            : null,
+
+        categoryName
+            ? String(categoryName).trim().slice(0, 160)
+            : null,
+
+        JSON.stringify(normalizedTags),
 
         Date.now(),
 
@@ -1927,6 +2069,23 @@ function updateStreamerAutomation(
         presetId || null,
         autoCommentEnabled ? 1 : 0,
         Math.max(30, Math.min(1800, Number(offlineBufferSeconds) || 180)),
+        Date.now(),
+        id
+    );
+}
+
+function updateStreamerPreset(
+    id,
+    presetId
+) {
+    return db.prepare(`
+        UPDATE streamers
+        SET
+            preset_id = ?,
+            updated_at = ?
+        WHERE id = ?
+    `).run(
+        presetId || null,
         Date.now(),
         id
     );
@@ -2267,6 +2426,10 @@ function getStreamerDistribution(
 }
 
 module.exports = {
+    createAppUser,
+    getAppUserById,
+    getAppUserByUsername,
+    updateAppUserLogin,
     db,
 
     saveAccount,
@@ -2315,6 +2478,7 @@ module.exports = {
     deleteStreamer,
     updateStreamerStatus,
     updateStreamerAutomation,
+    updateStreamerPreset,
     replaceStreamerAccounts,
     replaceStreamerComments,
     getStreamerComments,
