@@ -3285,6 +3285,26 @@ textarea { line-height: 1.55; resize: vertical; }
 }
 .streamer-live-category span { color: var(--kick); text-transform: uppercase; letter-spacing: .05em; }
 .streamer-live-category strong { font-size: 10px; }
+.streamer-readiness-button {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 32px;
+    margin-top: 7px;
+    padding: 6px 10px;
+    color: var(--muted);
+    background: #0b0f0b;
+    border: 1px solid var(--ui-border-soft);
+    border-radius: 9px;
+    font-size: 10px;
+    text-align: left;
+}
+.streamer-readiness-button strong { color: #ffbd63; }
+.streamer-readiness-button.ready { border-color: rgba(83, 252, 24, .32); background: rgba(83, 252, 24, .055); }
+.streamer-readiness-button.ready span,
+.streamer-readiness-button.ready strong { color: var(--kick); }
+.streamer-readiness-button:hover { border-color: rgba(83, 252, 24, .58); transform: translateY(-1px); }
 .live-now-filter {
     display: inline-flex;
     align-items: center;

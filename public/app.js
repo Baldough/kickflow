@@ -1976,6 +1976,37 @@ function showStreamerResult(
         `send-result ${type}`;
 }
 
+function getStreamerReadiness(streamer, automationJob = null, overrides = {}) {
+    const presetId = Number(overrides.presetId || (automationJob && automationJob.presetId) || streamer.preset_id);
+    const buffer = Number(overrides.buffer || streamer.offline_buffer_seconds || 180);
+    const preset = presetsCache.find(item => Number(item.id) === presetId && item.preset_type !== "burst");
+    const accounts = Array.isArray(streamer.assigned_accounts) ? streamer.assigned_accounts : [];
+    const assignedSlots = accounts
+        .map(account => accountSlotsCache.find(slot => Number(slot.id) === Number(account.slot_id)))
+        .filter(Boolean);
+    const activeSlots = accounts
+        .filter(account => account.is_active_sender)
+        .map(account => accountSlotsCache.find(slot => Number(slot.id) === Number(account.slot_id)))
+        .filter(slot => slot && slot.connected && slot.enabled);
+    const minimumDelay = Number(preset && preset.min_delay);
+    const maximumDelay = Number(preset && preset.max_delay);
+    const checks = [
+        { label: "Streamer selected", passed: Boolean(streamer && streamer.id) },
+        { label: "Regular preset with comments", passed: Boolean(preset && Array.isArray(preset.comments) && preset.comments.length > 0) },
+        { label: "Account authenticated", passed: assignedSlots.some(slot => slot.connected && slot.enabled) },
+        { label: "Active sender available", passed: activeSlots.length > 0 },
+        { label: "Valid comment delay", passed: Boolean(preset && minimumDelay >= 5 && maximumDelay >= minimumDelay) },
+        { label: "Offline buffer configured", passed: buffer >= 30 && buffer <= 1800 }
+    ];
+    return {
+        checks,
+        ready: checks.every(check => check.passed),
+        passed: checks.filter(check => check.passed).length,
+        total: checks.length,
+        burstAvailable: presetsCache.some(item => item.preset_type === "burst" && item.comments.length > 0)
+    };
+}
+
 
 function renderStreamers() {
     streamerCountBadge.textContent =
@@ -2049,6 +2080,7 @@ function renderStreamers() {
                 const automationJob = lastStatus && Array.isArray(lastStatus.automationJobs)
                     ? lastStatus.automationJobs.find(job => Number(job.streamerId) === Number(streamer.id))
                     : null;
+                const readiness = getStreamerReadiness(streamer, automationJob);
 
                 return `
                     <div class="streamer-row">
@@ -2101,6 +2133,11 @@ function renderStreamers() {
                                     Save setup
                                 </button>
                             </div>
+
+                            <button class="streamer-readiness-button ${readiness.ready ? "ready" : "incomplete"}" type="button" data-streamer-id="${streamer.id}">
+                                <span>${readiness.ready ? "Ready to run" : "Setup incomplete"}</span>
+                                <strong>${readiness.passed}/${readiness.total}</strong>
+                            </button>
 
                         </div>
 
@@ -2205,6 +2242,22 @@ function renderStreamers() {
                 "_blank",
                 "noopener,noreferrer"
             );
+        });
+    });
+
+    streamerList.querySelectorAll(".streamer-readiness-button").forEach(button => {
+        button.addEventListener("click", async () => {
+            const streamer = streamersCache.find(item => Number(item.id) === Number(button.dataset.streamerId));
+            if (!streamer) return;
+            const row = button.closest(".streamer-row");
+            const readiness = getStreamerReadiness(streamer, null, {
+                presetId: Number(row.querySelector(".streamer-preset-select").value),
+                buffer: Number(row.querySelector(".streamer-buffer-input").value)
+            });
+            await requestInfoDialog({
+                title: `Readiness for @${streamer.slug}`,
+                description: `${readiness.checks.map(check => `${check.passed ? "✓" : "○"} ${check.label}`).join("\n")}\n${readiness.burstAvailable ? "✓" : "○"} Burst preset available (optional)`
+            });
         });
     });
 
@@ -2383,8 +2436,17 @@ function renderStreamers() {
                     item => Number(item.id) === selectedPresetId
                 );
 
-                if (activeAccounts.length === 0 || !selectedPreset) {
-                    showStreamerResult("Choose at least one active sender and one comment preset, then save the setup.", "error");
+                const readiness = getStreamerReadiness(streamer, null, {
+                    presetId: selectedPresetId,
+                    buffer: selectedBuffer
+                });
+
+                if (!readiness.ready || activeAccounts.length === 0 || !selectedPreset) {
+                    await requestInfoDialog({
+                        title: "Setup incomplete",
+                        description: readiness.checks.map(check => `${check.passed ? "✓" : "○"} ${check.label}`).join("\n")
+                    });
+                    showStreamerResult("Complete the streamer readiness checklist before enabling auto-detect.", "error");
                     return;
                 }
 

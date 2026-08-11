@@ -6,6 +6,7 @@ const path = require("path");
 const crypto = require("crypto");
 
 const {
+    db,
     saveAccount,
     getAccounts,
     getAccountById,
@@ -190,6 +191,25 @@ app.get("/kickflow-icon.png", (req, res) => res.sendFile(path.join(publicDirecto
 app.get("/api/auth/status", (req, res) => {
     const authenticated = hasWebsiteAccess(req);
     res.json({ success: true, authenticated, user: authenticated ? { username: "Website access" } : null });
+});
+
+app.get("/healthz", (req, res) => {
+    try {
+        db.prepare("SELECT 1 AS ok").get();
+        res.setHeader("Cache-Control", "no-store");
+        res.json({
+            status: "ok",
+            database: "ok",
+            uptimeSeconds: Math.floor(process.uptime()),
+            version: require("./package.json").version
+        });
+    }
+    catch (error) {
+        res.status(503).json({
+            status: "error",
+            database: "unavailable"
+        });
+    }
 });
 
 app.post("/api/auth/login", async (req, res) => {

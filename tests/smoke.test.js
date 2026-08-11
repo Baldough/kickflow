@@ -43,3 +43,27 @@ test("streamer filtering includes live-only and pagination controls", () => {
     assert.match(app, /streamerLiveOnly/);
     assert.match(app, /STREAMERS_PER_PAGE/);
 });
+
+test("streamer activation has a readiness gate", () => {
+    const html = read("public/index.html");
+    const app = read("public/app.js");
+    assert.match(app, /function getStreamerReadiness/);
+    assert.match(app, /Complete the streamer readiness checklist/);
+    assert.match(html, /readiness-ci1/);
+});
+
+test("health endpoint checks SQLite", () => {
+    const server = read("server.js");
+    assert.match(server, /app\.get\("\/healthz"/);
+    assert.match(server, /db\.prepare\("SELECT 1 AS ok"\)/);
+});
+
+test("CI and guarded deployment workflows exist", () => {
+    const ci = read(".github/workflows/ci.yml");
+    const deploy = read(".github/workflows/deploy.yml");
+    assert.match(ci, /npm run check/);
+    assert.match(ci, /npm test/);
+    assert.match(deploy, /DEPLOY_ENABLED == 'true'/);
+    assert.match(deploy, /rollback/);
+    assert.match(deploy, /health_url/);
+});
