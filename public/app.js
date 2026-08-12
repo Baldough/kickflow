@@ -27,6 +27,10 @@ const navItems =
 
 const logoutButton = document.getElementById("logoutButton");
 const signedInUsername = document.getElementById("signedInUsername");
+const customerInputsList = document.getElementById("customerInputsList");
+const refreshCustomerInputs = document.getElementById("refreshCustomerInputs");
+const clientStreamersList = document.getElementById("clientStreamersList");
+const refreshClientStreamers = document.getElementById("refreshClientStreamers");
 
 const pages =
     document.querySelectorAll(".page");
@@ -643,7 +647,107 @@ navItems.forEach(button => {
             .classList.add("active-page");
 
         window.scrollTo({ top: 0, behavior: "smooth" });
+        if (button.dataset.target === "customerInputsPage") loadCustomerInputs();
+        if (button.dataset.target === "clientStreamersPage") loadClientStreamers();
     });
+});
+
+async function loadCustomerInputs() {
+    if (!customerInputsList) return;
+    try {
+        const response = await fetch("/api/admin/customer-inputs", { cache: "no-store" });
+        const result = await readApiJson(response, "Customer inputs");
+        const customers = result.customers || [];
+        document.getElementById("customerInputCustomerCount").textContent = customers.length;
+        document.getElementById("customerInputChannelCount").textContent = customers.reduce((sum, item) => sum + item.channels.length, 0);
+        document.getElementById("customerInputOptionCount").textContent = customers.reduce((sum, item) => sum + item.commentOptions.length, 0);
+        document.getElementById("customerInputSetupCount").textContent = customers.reduce((sum, item) => sum + item.setups.length, 0);
+        customerInputsList.innerHTML = customers.length ? customers.map(customer => `
+            <article class="admin-customer-card"><header><div><span>CUSTOMER</span><h3>${escapeHtml(customer.display_name || customer.username)}</h3><small>@${escapeHtml(customer.username)}</small></div><div class="admin-customer-header-actions"><span><b>${customer.channels.length}</b> channels · <b>${customer.commentOptions.length}</b> sets · <b>${customer.setups.length}</b> ready</span><button class="danger-button" data-delete-customer="${customer.id}" data-username="${escapeHtml(customer.username)}">Delete account</button></div></header>
+            <div class="admin-customer-columns"><section><h4>Channels</h4>${customer.channels.length ? customer.channels.map(channel => `<div class="admin-input-row"><div><strong>@${escapeHtml(channel.channel_name)}</strong><small>Customer channel</small></div><div class="admin-input-actions"><button data-admin-edit="channel" data-id="${channel.id}" data-name="${escapeHtml(channel.channel_name)}">Edit</button><button class="delete" data-admin-delete="channel" data-id="${channel.id}" data-name="@${escapeHtml(channel.channel_name)}">Delete</button></div></div>`).join("") : "<p>No channels submitted.</p>"}</section>
+            <section><h4>Comment sets</h4>${customer.commentOptions.length ? customer.commentOptions.map(option => `<div class="admin-input-row"><div><strong>${escapeHtml(option.title)}</strong><small>${option.comments.length} comments · ${option.comment_mode === "sequential" ? "Sequential" : "Random"} · ${option.avoid_repeats ? "Avoid repeats" : "Repeats allowed"}</small><p>${option.comments.slice(0, 3).map(escapeHtml).join(" · ")}</p></div><div class="admin-input-actions"><button data-admin-edit="option" data-id="${option.id}" data-name="${escapeHtml(option.title)}" data-mode="${option.comment_mode}" data-repeats="${option.avoid_repeats}">Edit</button><button class="delete" data-admin-delete="option" data-id="${option.id}" data-name="${escapeHtml(option.title)}">Delete</button></div></div>`).join("") : "<p>No comment sets submitted.</p>"}</section>
+            <section><h4>Channel setups</h4>${customer.setups.length ? customer.setups.map(setup => `<div class="admin-input-row"><div><strong>${escapeHtml(setup.setup_name)}</strong><small>@${escapeHtml(setup.channel_name)} → ${escapeHtml(setup.comment_option_title)}</small><p>${setup.comment_count} comments · ${setup.comment_mode === "sequential" ? "Sequential" : "Random"} · ${setup.avoid_repeats ? "Avoid repeats" : "Repeats allowed"}</p></div><div class="admin-input-actions"><button data-admin-edit="setup" data-id="${setup.id}" data-name="${escapeHtml(setup.setup_name)}">Edit</button><button class="delete" data-admin-delete="setup" data-id="${setup.id}" data-name="${escapeHtml(setup.setup_name)}">Delete</button></div></div>`).join("") : "<p>No ready setups.</p>"}</section></div></article>`).join("") : '<div class="empty-state">No customer inputs yet.</div>';
+        customerInputsList.querySelectorAll(".admin-customer-card").forEach((card, index) => {
+            const customer = customers[index];
+            const actions = card.querySelector(".admin-customer-header-actions");
+            if (!customer || !actions) return;
+            actions.querySelector("span").innerHTML = `<b>${customer.wallet.balance}</b> tokens · <b>${customer.channels.length}</b> channels · <b>${customer.setups.length}</b> setups`;
+            actions.insertAdjacentHTML("afterbegin", `<button class="secondary-button" data-grant-tokens="${customer.id}" data-username="${escapeHtml(customer.username)}">Grant tokens</button>`);
+            card.querySelectorAll(".admin-setup-input p, .admin-input-row p").forEach(() => {});
+        });
+    } catch (error) { customerInputsList.innerHTML = `<div class="auth-message">${escapeHtml(error.message)}</div>`; }
+}
+refreshCustomerInputs?.addEventListener("click", loadCustomerInputs);
+
+async function loadClientStreamers() {
+    if (!clientStreamersList) return;
+    try {
+        const [customerResult, streamerResult] = await Promise.all([
+            readApiJson(await fetch("/api/admin/customer-inputs", { cache: "no-store" }), "Client streamers"),
+            readApiJson(await fetch("/api/streamers", { cache: "no-store" }), "Streamers")
+        ]);
+        const streamersBySlug = new Map((streamerResult.streamers || []).map(item => [String(item.slug).toLowerCase(), item]));
+        const clients = [];
+        for (const customer of customerResult.customers || []) for (const channel of customer.channels || []) {
+            const streamer = streamersBySlug.get(String(channel.channel_name).toLowerCase()) || null;
+            const setups = (customer.setups || []).filter(setup => String(setup.channel_name).toLowerCase() === String(channel.channel_name).toLowerCase());
+            clients.push({ customer, channel, streamer, setups });
+        }
+        const jobs = lastStatus && Array.isArray(lastStatus.automationJobs) ? lastStatus.automationJobs : [];
+        const jobFor = streamer => streamer ? jobs.find(job => Number(job.streamerId) === Number(streamer.id)) : null;
+        document.getElementById("clientStreamerCount").textContent = clients.length;
+        document.getElementById("clientStreamerLiveCount").textContent = clients.filter(item => item.streamer?.last_status === "live").length;
+        document.getElementById("clientStreamerArmedCount").textContent = clients.filter(item => jobFor(item.streamer)?.armed).length;
+        document.getElementById("clientStreamerSetupCount").textContent = clients.reduce((sum, item) => sum + item.setups.filter(setup => setup.request_status === "submitted").length, 0);
+        clientStreamersList.innerHTML = clients.length ? clients.map(({ customer, channel, streamer, setups }) => {
+            const job = jobFor(streamer), live = streamer?.last_status === "live", submitted = setups.filter(setup => setup.request_status === "submitted");
+            return `<article class="streamer-row client-streamer-row"><div class="streamer-main"><div><span class="eyebrow">CLIENT STREAMER · ${escapeHtml(customer.display_name || customer.username)}</span><h3>@${escapeHtml(channel.channel_name)}</h3><p>@${escapeHtml(customer.username)} · ${customer.wallet.balance} tokens · ${submitted.length} submitted setup${submitted.length === 1 ? "" : "s"}</p></div><span class="status-badge ${live ? "live" : "offline"}">${live ? "LIVE" : "OFFLINE"}</span></div><div class="streamer-automation-panel"><div><span>Service status</span><strong>${job ? escapeHtml(automationJobButtonLabel(job).replace(/^Pause · /, "")) : streamer?.auto_comment_enabled ? "Queued to arm" : "Paused"}</strong></div><div><span>Comment setup</span><strong>${submitted.length ? escapeHtml(submitted[0].comment_option_title) : "No submitted setup"}</strong></div><div class="streamer-actions"><button class="secondary-button" type="button" data-open-client-stream="${escapeHtml(channel.channel_name)}">Open stream</button><button class="secondary-button" type="button" data-open-main-streamer="${streamer?.id || ""}">Manage in Streamers</button></div></div></article>`;
+        }).join("") : '<div class="empty-state compact-empty"><h3>No client streamers</h3><p>Customer-added channels will appear here.</p></div>';
+    } catch (error) { clientStreamersList.innerHTML = `<div class="auth-message">${escapeHtml(error.message)}</div>`; }
+}
+
+refreshClientStreamers?.addEventListener("click", async () => { await pollStatus(); await loadClientStreamers(); });
+clientStreamersList?.addEventListener("click", event => {
+    const open = event.target.closest("[data-open-client-stream]");
+    if (open) window.open(`https://kick.com/${encodeURIComponent(open.dataset.openClientStream)}`, "_blank", "noopener,noreferrer");
+    const manage = event.target.closest("[data-open-main-streamer]");
+    if (manage) { document.querySelector('[data-target="streamersPage"]')?.click(); if (streamerViewFilter) { streamerViewFilter.value = manage.dataset.openMainStreamer; streamerViewFilter.dispatchEvent(new Event("change")); } }
+});
+customerInputsList?.addEventListener("click", async event => {
+    const grantButton = event.target.closest("[data-grant-tokens]");
+    if (grantButton) {
+        const value = await requestTextDialog({ title: "Grant stream tokens", description: `Add tokens to @${grantButton.dataset.username}. One token pays for one submitted stream.`, label: "Token amount", value: "1" });
+        if (value === null) return;
+        try { await readApiJson(await fetch(`/api/admin/customers/${grantButton.dataset.grantTokens}/tokens`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ amount: Number(value) }) }), "Grant tokens"); await loadCustomerInputs(); showMessage("Customer tokens granted."); } catch (error) { showMessage(error.message); }
+        return;
+    }
+    const editButton = event.target.closest("[data-admin-edit]");
+    const deleteButton = event.target.closest("[data-admin-delete]");
+    const deleteCustomerButton = event.target.closest("[data-delete-customer]");
+    if (deleteCustomerButton) {
+        const confirmed = await requestConfirmDialog({ title: "Permanently delete customer?", description: `Delete @${deleteCustomerButton.dataset.username} and all of their sessions, channels, presets, setups, preferences, and subscription records? This cannot be undone.`, confirmLabel: "Delete customer", danger: true });
+        if (!confirmed) return;
+        try { const result = await readApiJson(await fetch(`/api/admin/customers/${deleteCustomerButton.dataset.deleteCustomer}`, { method: "DELETE" }), "Delete customer account"); await loadCustomerInputs(); showMessage(`Customer @${result.customer.username} deleted.`); } catch (error) { showMessage(error.message); }
+        return;
+    }
+    if (editButton) {
+        const type = editButton.dataset.adminEdit; const id = editButton.dataset.id;
+        const name = await requestTextDialog({ title: `Edit customer ${type}`, description: "This updates the customer's saved configuration.", label: type === "channel" ? "Channel name" : type === "option" ? "Preset name" : "Setup name", value: editButton.dataset.name || "" });
+        if (name === null) return;
+        const body = type === "channel" ? { channelName: name } : type === "setup" ? { setupName: name } : { title: name, commentMode: editButton.dataset.mode, avoidRepeats: editButton.dataset.repeats === "true" };
+        if (type === "option") {
+            const mode = await requestChoiceDialog({ title: "Comment order", description: "Choose how this customer preset should be used.", selectedValue: editButton.dataset.mode, options: [{ value: "random", label: "Random" }, { value: "sequential", label: "Sequential" }] });
+            if (!mode) return; body.commentMode = mode;
+            body.avoidRepeats = await requestConfirmDialog({ title: "Avoid immediate repeats?", description: "Confirm to avoid using the same comment twice in a row. Cancel to allow repeats.", confirmLabel: "Avoid repeats" });
+        }
+        try { await readApiJson(await fetch(`/api/admin/customer-inputs/${type}/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }), "Edit customer input"); await loadCustomerInputs(); showMessage("Customer input updated."); } catch (error) { showMessage(error.message); }
+    }
+    if (deleteButton) {
+        const type = deleteButton.dataset.adminDelete; const id = deleteButton.dataset.id;
+        const confirmed = await requestConfirmDialog({ title: "Delete customer input?", description: `Delete ${deleteButton.dataset.name}? Related prepared setups may also be removed.`, confirmLabel: "Delete", danger: true });
+        if (!confirmed) return;
+        try { await readApiJson(await fetch(`/api/admin/customer-inputs/${type}/${id}`, { method: "DELETE" }), "Delete customer input"); await loadCustomerInputs(); showMessage("Customer input deleted."); } catch (error) { showMessage(error.message); }
+    }
 });
 
 addAccountButton.addEventListener(
@@ -2415,7 +2519,7 @@ function renderStreamers() {
                         const response = await fetch(`/api/streamers/${streamer.id}/auto-stop`, { method: "POST" });
                         await readApiJson(response, "Auto-detect");
                         await pollStatus();
-                        showStreamerResult(`Auto-detect disabled for @${streamer.slug}.`, "success");
+                        showStreamerResult(`Auto-detect paused for @${streamer.slug}.`, "success");
                     }
                     catch (error) {
                         showStreamerResult(error.message, "error");
@@ -2584,6 +2688,39 @@ async function loadStreamers() {
         `;
         showStreamerResult(error.message, "error");
     }
+}
+
+async function armSavedStreamerAutoDetect() {
+    const activeIds = new Set(
+        (lastStatus && Array.isArray(lastStatus.automationJobs) ? lastStatus.automationJobs : [])
+            .map(job => Number(job.streamerId))
+    );
+
+    for (const streamer of streamersCache) {
+        if (!streamer.auto_comment_enabled || activeIds.has(Number(streamer.id))) continue;
+
+        const readiness = getStreamerReadiness(streamer);
+        if (!readiness.ready) continue;
+
+        try {
+            const response = await fetch(`/api/streamers/${streamer.id}/auto-start`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    presetId: Number(streamer.preset_id),
+                    offlineBufferSeconds: Number(streamer.offline_buffer_seconds || 180)
+                })
+            });
+            await readApiJson(response, "Auto-detect");
+            activeIds.add(Number(streamer.id));
+        }
+        catch (error) {
+            console.warn(`Could not automatically arm @${streamer.slug}:`, error.message);
+        }
+    }
+
+    await pollStatus();
+    renderStreamers();
 }
 
 function renderStreamerViewFilter() {
@@ -3209,13 +3346,13 @@ function formatCountdown(nextSendAt) {
 }
 
 function automationJobButtonLabel(job) {
-    if (job.lastError) return "Stop · Error";
-    if (job.liveState === "checking") return "Stop · Checking live";
-    if (job.liveState === "waiting") return "Stop · Waiting for live";
-    if (job.liveState === "buffering") return "Stop · Offline buffer";
-    if (job.running && job.nextSendAt) return `Stop · Next ${formatCountdown(job.nextSendAt)}`;
-    if (job.running) return "Stop · Starting comments";
-    return "Disable auto-detect";
+    if (job.lastError) return "Pause · Error";
+    if (job.liveState === "checking") return "Pause · Checking live";
+    if (job.liveState === "waiting") return "Pause · Waiting for live";
+    if (job.liveState === "buffering") return "Pause · Offline buffer";
+    if (job.running && job.nextSendAt) return `Pause · Next ${formatCountdown(job.nextSendAt)}`;
+    if (job.running) return "Pause · Starting comments";
+    return "Pause auto-detect";
 }
 
 async function readApiJson(response, featureName) {
@@ -3818,10 +3955,15 @@ function renderStatus(status) {
             const burstPreset = row && row.querySelector(".streamer-burst-preset");
             if (burstButton) {
                 const bursting = Boolean(job && Number(job.manualBurstUntil || 0) > Date.now());
+                const wasBursting = burstButton.dataset.wasBursting === "true";
                 burstButton.textContent = bursting ? "Bursting…" : "Burst now";
                 burstButton.disabled = !(job && job.running && job.streamLive) || bursting;
                 if (burstInput) burstInput.disabled = bursting;
-                if (burstPreset) burstPreset.disabled = bursting;
+                if (burstPreset) {
+                    burstPreset.disabled = bursting;
+                    if (wasBursting && !bursting) burstPreset.value = "";
+                }
+                burstButton.dataset.wasBursting = String(bursting);
             }
         });
 
@@ -3952,11 +4094,16 @@ logoutButton?.addEventListener("click", async () => {
 });
 
 restoreForm();
-loadAccounts();
-loadPresets();
-loadStreamers();
 loadHistory();
-pollStatus();
+
+async function initializeDashboard() {
+    await Promise.all([loadAccounts(), loadPresets()]);
+    await loadStreamers();
+    await pollStatus();
+    await armSavedStreamerAutoDetect();
+}
+
+initializeDashboard();
 
 window.addEventListener("focus", () => {
     loadAccounts();

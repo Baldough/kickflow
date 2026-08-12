@@ -69,6 +69,54 @@ db.exec(`
         FOREIGN KEY (user_id) REFERENCES app_users(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS customer_channels (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        channel_name TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE(user_id, channel_name),
+        FOREIGN KEY (user_id) REFERENCES app_users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS customer_comment_options (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        comments_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES app_users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS customer_channel_setups (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        channel_id INTEGER NOT NULL,
+        comment_option_id INTEGER NOT NULL,
+        setup_name TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE(user_id, channel_id, comment_option_id),
+        FOREIGN KEY (user_id) REFERENCES app_users(id) ON DELETE CASCADE,
+        FOREIGN KEY (channel_id) REFERENCES customer_channels(id) ON DELETE CASCADE,
+        FOREIGN KEY (comment_option_id) REFERENCES customer_comment_options(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS web_sessions (
+        sid TEXT PRIMARY KEY,
+        session_json TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS customer_preferences (
+        user_id INTEGER PRIMARY KEY,
+        display_name TEXT NOT NULL DEFAULT '',
+        accent TEXT NOT NULL DEFAULT 'green',
+        density TEXT NOT NULL DEFAULT 'comfortable',
+        default_tab TEXT NOT NULL DEFAULT 'channelsPanel',
+        updated_at INTEGER NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES app_users(id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS presets (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL UNIQUE,
@@ -310,6 +358,13 @@ if (!hasColumn("presets", "preset_type")) {
     db.exec(`UPDATE presets SET preset_type = 'burst' WHERE distribution_mode = 'burst'`);
 }
 
+if (!hasColumn("customer_comment_options", "comment_mode")) {
+    db.exec(`ALTER TABLE customer_comment_options ADD COLUMN comment_mode TEXT NOT NULL DEFAULT 'random'`);
+}
+if (!hasColumn("customer_comment_options", "avoid_repeats")) {
+    db.exec(`ALTER TABLE customer_comment_options ADD COLUMN avoid_repeats INTEGER NOT NULL DEFAULT 1`);
+}
+
 if (!hasColumn("streamers", "account_slot_id")) {
     db.exec(`ALTER TABLE streamers ADD COLUMN account_slot_id INTEGER`);
 }
@@ -355,7 +410,7 @@ if (!hasColumn("streamers", "preset_id")) {
 }
 
 if (!hasColumn("streamers", "auto_comment_enabled")) {
-    db.exec(`ALTER TABLE streamers ADD COLUMN auto_comment_enabled INTEGER NOT NULL DEFAULT 0`);
+    db.exec(`ALTER TABLE streamers ADD COLUMN auto_comment_enabled INTEGER NOT NULL DEFAULT 1`);
 }
 
 if (!hasColumn("streamers", "offline_buffer_seconds")) {
@@ -689,6 +744,82 @@ function saveCustomerSubscription(userId, planId, currency, amountUsd, transacti
             updated_at = excluded.updated_at
     `).run(userId, planId, currency, amountUsd, transactionHash || null, now, now);
     return getCustomerSubscription(userId);
+}
+
+function getCustomerChannels(userId) {
+    return db.prepare("SELECT id, channel_name, created_at FROM customer_channels WHERE user_id = ? ORDER BY id DESC").all(userId);
+}
+
+function createCustomerChannel(userId, channelName) {
+    const result = db.prepare("INSERT INTO customer_channels (user_id, channel_name, created_at) VALUES (?, ?, ?)").run(userId, channelName, Date.now());
+    return db.prepare("SELECT id, channel_name, created_at FROM customer_channels WHERE id = ?").get(result.lastInsertRowid);
+}
+
+function deleteCustomerChannel(userId, id) {
+    return db.prepare("DELETE FROM customer_channels WHERE id = ? AND user_id = ?").run(id, userId);
+}
+
+function getCustomerCommentOptions(userId) {
+    return db.prepare("SELECT id, title, comments_json, comment_mode, avoid_repeats, created_at, updated_at FROM customer_comment_options WHERE user_id = ? ORDER BY updated_at DESC").all(userId).map(row => ({ ...row, avoid_repeats: Boolean(row.avoid_repeats), comments: JSON.parse(row.comments_json) }));
+}
+
+function createCustomerCommentOption(userId, title, comments, commentMode = "random", avoidRepeats = true) {
+    const now = Date.now();
+    const result = db.prepare("INSERT INTO customer_comment_options (user_id, title, comments_json, comment_mode, avoid_repeats, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(userId, title, JSON.stringify(comments), commentMode, avoidRepeats ? 1 : 0, now, now);
+    return getCustomerCommentOptions(userId).find(item => item.id === Number(result.lastInsertRowid));
+}
+
+function deleteCustomerCommentOption(userId, id) {
+    return db.prepare("DELETE FROM customer_comment_options WHERE id = ? AND user_id = ?").run(id, userId);
+}
+
+function getCustomerChannelSetups(userId) {
+    return db.prepare(`
+        SELECT s.id, s.setup_name, s.created_at, c.channel_name,
+               o.title AS comment_option_title, o.comment_mode, o.avoid_repeats,
+               json_array_length(o.comments_json) AS comment_count
+        FROM customer_channel_setups s
+        JOIN customer_channels c ON c.id = s.channel_id AND c.user_id = s.user_id
+        JOIN customer_comment_options o ON o.id = s.comment_option_id AND o.user_id = s.user_id
+        WHERE s.user_id = ? ORDER BY s.id DESC
+    `).all(userId).map(row => ({ ...row, avoid_repeats: Boolean(row.avoid_repeats) }));
+}
+
+function createCustomerChannelSetup(userId, setupName, channelId, commentOptionId) {
+    const channel = db.prepare("SELECT id FROM customer_channels WHERE id = ? AND user_id = ?").get(channelId, userId);
+    const option = db.prepare("SELECT id FROM customer_comment_options WHERE id = ? AND user_id = ?").get(commentOptionId, userId);
+    if (!channel || !option) return null;
+    const result = db.prepare("INSERT INTO customer_channel_setups (user_id, channel_id, comment_option_id, setup_name, created_at) VALUES (?, ?, ?, ?, ?)").run(userId, channelId, commentOptionId, setupName, Date.now());
+    return getCustomerChannelSetups(userId).find(item => item.id === Number(result.lastInsertRowid));
+}
+
+function deleteCustomerChannelSetup(userId, id) {
+    return db.prepare("DELETE FROM customer_channel_setups WHERE id = ? AND user_id = ?").run(id, userId);
+}
+
+function getAdminCustomerInputs() {
+    const users = db.prepare(`SELECT u.id, u.username, u.created_at, p.display_name
+        FROM app_users u LEFT JOIN customer_preferences p ON p.user_id = u.id ORDER BY u.created_at DESC`).all();
+    const channels = db.prepare("SELECT user_id, id, channel_name, created_at FROM customer_channels ORDER BY id DESC").all();
+    const options = db.prepare("SELECT user_id, id, title, comments_json, comment_mode, avoid_repeats, updated_at FROM customer_comment_options ORDER BY updated_at DESC").all().map(row => ({ ...row, avoid_repeats: Boolean(row.avoid_repeats), comments: JSON.parse(row.comments_json) }));
+    const setups = db.prepare(`SELECT s.user_id, s.id, s.setup_name, c.channel_name, o.title AS comment_option_title, o.comment_mode, o.avoid_repeats, json_array_length(o.comments_json) AS comment_count, s.created_at
+        FROM customer_channel_setups s JOIN customer_channels c ON c.id=s.channel_id JOIN customer_comment_options o ON o.id=s.comment_option_id ORDER BY s.id DESC`).all().map(row => ({ ...row, avoid_repeats: Boolean(row.avoid_repeats) }));
+    return users.map(user => ({ ...user, channels: channels.filter(item => item.user_id === user.id), commentOptions: options.filter(item => item.user_id === user.id), setups: setups.filter(item => item.user_id === user.id) }));
+}
+
+function getWebSession(sid) { return db.prepare("SELECT session_json, expires_at FROM web_sessions WHERE sid = ? AND expires_at > ?").get(sid, Date.now()); }
+function saveWebSession(sid, sessionJson, expiresAt) { return db.prepare("INSERT INTO web_sessions (sid, session_json, expires_at) VALUES (?, ?, ?) ON CONFLICT(sid) DO UPDATE SET session_json = excluded.session_json, expires_at = excluded.expires_at").run(sid, sessionJson, expiresAt); }
+function deleteWebSession(sid) { return db.prepare("DELETE FROM web_sessions WHERE sid = ?").run(sid); }
+function clearExpiredWebSessions() { return db.prepare("DELETE FROM web_sessions WHERE expires_at <= ?").run(Date.now()); }
+
+function getCustomerPreferences(userId) {
+    return db.prepare("SELECT display_name, accent, density, default_tab, updated_at FROM customer_preferences WHERE user_id = ?").get(userId) || { display_name: "", accent: "green", density: "comfortable", default_tab: "channelsPanel", updated_at: null };
+}
+function saveCustomerPreferences(userId, preferences) {
+    const now = Date.now();
+    db.prepare(`INSERT INTO customer_preferences (user_id, display_name, accent, density, default_tab, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET display_name=excluded.display_name, accent=excluded.accent, density=excluded.density, default_tab=excluded.default_tab, updated_at=excluded.updated_at`).run(userId, preferences.displayName, preferences.accent, preferences.density, preferences.defaultTab, now);
+    return getCustomerPreferences(userId);
 }
 
 function getAccountById(
@@ -1993,12 +2124,13 @@ function createStreamer(
             INSERT INTO streamers (
                 slug,
                 enabled,
+                auto_comment_enabled,
                 last_status,
                 created_at,
                 updated_at
             )
             VALUES (
-                ?, 1, 'unknown', ?, ?
+                ?, 1, 1, 'unknown', ?, ?
             )
         `).run(
             slug,
@@ -2471,6 +2603,22 @@ module.exports = {
     updateAppUserLogin,
     getCustomerSubscription,
     saveCustomerSubscription,
+    getCustomerChannels,
+    createCustomerChannel,
+    deleteCustomerChannel,
+    getCustomerCommentOptions,
+    createCustomerCommentOption,
+    deleteCustomerCommentOption,
+    getCustomerChannelSetups,
+    createCustomerChannelSetup,
+    deleteCustomerChannelSetup,
+    getAdminCustomerInputs,
+    getWebSession,
+    saveWebSession,
+    deleteWebSession,
+    clearExpiredWebSessions,
+    getCustomerPreferences,
+    saveCustomerPreferences,
     db,
 
     saveAccount,

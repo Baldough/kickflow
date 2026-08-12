@@ -11,6 +11,7 @@
     <link rel="icon" href="kickflow-icon.png?v=1" type="image/png">
     <link rel="apple-touch-icon" href="kickflow-icon.png?v=1">
     <link rel="stylesheet" href="style.css?v=20260812-readiness-ci1">
+    <link rel="stylesheet" href="admin-customer.css?v=20260812-admin-inputs1">
 </head>
 
 <body>
@@ -76,6 +77,14 @@
             >
                 <span class="nav-icon" aria-hidden="true">05</span>
                 <span class="nav-copy"><strong>Activity</strong><small>Review runs</small></span>
+            </button>
+            <button class="nav-item" data-target="customerInputsPage" type="button">
+                <span class="nav-icon" aria-hidden="true">06</span>
+                <span class="nav-copy"><strong>Customer inputs</strong><small>Review requests</small></span>
+            </button>
+            <button class="nav-item" data-target="clientStreamersPage" type="button">
+                <span class="nav-icon" aria-hidden="true">07</span>
+                <span class="nav-copy"><strong>Client's streamers</strong><small>Monitor client service</small></span>
             </button>
             <a class="all-logs-button" href="logs.html" target="_blank" rel="noopener noreferrer">
                 <span class="nav-icon" aria-hidden="true">↗</span>
@@ -1165,6 +1174,26 @@
 
         </section>
 
+        <section id="customerInputsPage" class="page">
+            <header><div><h2>Customer inputs</h2><p>Review customer channels, comment modes, saved comments, and prepared pairings.</p></div><button id="refreshCustomerInputs" class="secondary-button" type="button">Refresh</button></header>
+            <section class="customer-input-summary"><div class="stat-card"><span>Customers</span><strong id="customerInputCustomerCount">0</strong></div><div class="stat-card"><span>Channels</span><strong id="customerInputChannelCount">0</strong></div><div class="stat-card"><span>Comment sets</span><strong id="customerInputOptionCount">0</strong></div><div class="stat-card"><span>Ready setups</span><strong id="customerInputSetupCount">0</strong></div></section>
+            <div id="customerInputsList" class="customer-inputs-list"><div class="loading">Loading customer inputs...</div></div>
+        </section>
+
+        <section id="clientStreamersPage" class="page">
+            <header class="readiness-header">
+                <div><h2>Client's streamers</h2><p>Monitor customer-submitted streamers using the same live-service format.</p></div>
+                <button id="refreshClientStreamers" class="secondary-button" type="button">Refresh status</button>
+            </header>
+            <section class="customer-input-summary">
+                <div class="stat-card"><span>Client streamers</span><strong id="clientStreamerCount">0</strong></div>
+                <div class="stat-card"><span>Live</span><strong id="clientStreamerLiveCount">0</strong></div>
+                <div class="stat-card"><span>Auto-detect armed</span><strong id="clientStreamerArmedCount">0</strong></div>
+                <div class="stat-card"><span>Submitted setups</span><strong id="clientStreamerSetupCount">0</strong></div>
+            </section>
+            <section class="card readiness-card"><div class="card-header"><div><h3>Client service readiness</h3><p>Channels added by customers appear here automatically.</p></div></div><div id="clientStreamersList" class="streamer-list"><div class="loading">Loading client's streamers...</div></div></section>
+        </section>
+
     </main>
 
 </div>
@@ -1195,7 +1224,7 @@
 </section>
 
 <script src="pagination.js?v=20260812-release1"></script>
-<script src="app.js?v=20260812-readiness-ci1"></script>
+<script src="app.js?v=20260812-client-streamers1"></script>
 
 </body>
 </html>

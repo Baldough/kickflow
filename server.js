@@ -56,13 +56,33 @@ const {
     distributeAccountsAcrossStreamers,
     distributeStreamerComments,
     getStreamerDistribution
-    ,createAppUser
-    ,getAppUserById
-    ,getAppUserByUsername
-    ,updateAppUserLogin
-    ,getCustomerSubscription
-    ,saveCustomerSubscription
 } = require("./database");
+
+const { createAppUser,getAppUserById,getAppUserByUsername,updateAppUserLogin,getCustomerSubscription,saveCustomerSubscription,getCustomerChannels,createCustomerChannel,deleteCustomerChannel,getCustomerCommentOptions,createCustomerCommentOption,deleteCustomerCommentOption,getCustomerChannelSetups,getCustomerSetupForService,createCustomerChannelSetup,deleteCustomerChannelSetup,getWebSession,saveWebSession,deleteWebSession,clearExpiredWebSessions,getCustomerPreferences,saveCustomerPreferences,getAdminCustomerInputs,adminUpdateCustomerInput,adminDeleteCustomerInput,adminDeleteCustomerAccount,getTokenWallet,getTokenTransactions,grantCustomerTokens,submitSetupWithToken } = require("./customer-database");
+
+let autoStartStreamerHandler = null;
+
+function invokeAutoStartStreamer(streamerId, body = {}) {
+    if (!autoStartStreamerHandler) return Promise.reject(new Error("Auto-detect service is not ready."));
+    return new Promise((resolve, reject) => {
+        let statusCode = 200;
+        const response = {
+            status(code) { statusCode = code; return this; },
+            json(payload) {
+                if (statusCode >= 400 || !payload.success) return reject(new Error(payload.error || "Could not enable auto-detect."));
+                resolve(payload);
+            }
+        };
+        Promise.resolve(autoStartStreamerHandler({ params: { id: String(streamerId) }, body }, response)).catch(reject);
+    });
+}
+
+function ensureMainStreamer(slug) {
+    const normalized = normalizeChannelSlug(slug);
+    let streamer = getStreamers().find(item => item.slug.toLowerCase() === normalized.toLowerCase());
+    if (!streamer) streamer = getStreamerById(createStreamer(normalized));
+    return streamer;
+}
 
 const {
     generateRandomString,
@@ -105,8 +125,18 @@ if (!SESSION_SECRET) {
 app.use(express.json({ limit: "1mb" }));
 app.use(express.urlencoded({ extended: true }));
 
+class SQLiteSessionStore extends session.Store {
+    get(sid, callback) { try { const row = getWebSession(sid); callback(null, row ? JSON.parse(row.session_json) : null); } catch (error) { callback(error); } }
+    set(sid, value, callback) { try { const expiresAt = value.cookie?.expires ? new Date(value.cookie.expires).getTime() : Date.now() + 30 * 24 * 60 * 60 * 1000; saveWebSession(sid, JSON.stringify(value), expiresAt); callback?.(); } catch (error) { callback?.(error); } }
+    destroy(sid, callback) { try { deleteWebSession(sid); callback?.(); } catch (error) { callback?.(error); } }
+    touch(sid, value, callback) { this.set(sid, value, callback); }
+}
+clearExpiredWebSessions();
+setInterval(clearExpiredWebSessions, 60 * 60 * 1000).unref();
+
 app.use(
     session({
+        store: new SQLiteSessionStore(),
         secret: SESSION_SECRET,
         resave: false,
         saveUninitialized: false,
@@ -115,6 +145,7 @@ app.use(
             httpOnly: true,
             sameSite: "lax",
             secure: "auto"
+            ,maxAge: 30 * 24 * 60 * 60 * 1000
         }
     })
 );
@@ -193,6 +224,7 @@ app.get("/admin", (req, res) => res.redirect("/"));
 app.get("/login.html", (req, res) => res.redirect("/admin/login"));
 app.get("/login.js", (req, res) => res.sendFile(path.join(publicDirectory, "login.js")));
 app.get("/style.css", (req, res) => res.sendFile(path.join(publicDirectory, "style.css")));
+app.get("/admin-customer.css", (req, res) => res.sendFile(path.join(publicDirectory, "admin-customer.css")));
 app.get("/kickflow-icon.png", (req, res) => res.sendFile(path.join(publicDirectory, "kickflow-icon.png")));
 
 const CUSTOMER_PLANS = {
@@ -222,11 +254,8 @@ function requireCustomer(req, res, next) {
 
 app.get(["/login", "/register"], (req, res) => res.sendFile(path.join(publicDirectory, "customer-auth.html")));
 app.get("/customer", (req, res) => {
-    if (!req.session.customerUserId) return res.redirect("/login");
     res.sendFile(path.join(publicDirectory, "customer.html"));
 });
-app.get(["/services", "/payment-test"], (req, res) => res.sendFile(path.join(publicDirectory, "customer-home.html")));
-app.get("/customer-home.js", (req, res) => res.sendFile(path.join(publicDirectory, "customer-home.js")));
 app.get("/customer.js", (req, res) => res.sendFile(path.join(publicDirectory, "customer.js")));
 app.get("/customer-auth.js", (req, res) => res.sendFile(path.join(publicDirectory, "customer-auth.js")));
 
@@ -237,24 +266,6 @@ app.get("/api/customer/session", (req, res) => {
 
 app.get("/api/customer/plans", (req, res) => {
     res.json({ success: true, plans: Object.values(CUSTOMER_PLANS) });
-});
-
-app.post("/api/payment-test", (req, res) => {
-    const plan = CUSTOMER_PLANS[String(req.body.planId || "")];
-    const currency = String(req.body.currency || "").toUpperCase();
-    if (!plan || !["USDT", "USDC"].includes(currency)) return res.status(400).json({ success: false, error: "Choose a valid test plan and currency." });
-    res.json({
-        success: true,
-        sandbox: true,
-        payment: {
-            reference: `TEST-${Date.now().toString(36).toUpperCase()}`,
-            plan: plan.name,
-            amount: plan.price,
-            currency,
-            network: currency === "USDT" ? "TRC20 Testnet" : "ERC20 Testnet",
-            address: currency === "USDT" ? "TTestKickFlowWalletNotForRealFunds" : "0xTestKickFlowWalletNotForRealFunds"
-        }
-    });
 });
 
 app.post("/api/customer/register", async (req, res) => {
@@ -304,20 +315,161 @@ app.get("/api/customer/subscription", requireCustomer, (req, res) => {
 });
 
 app.post("/api/customer/checkout", requireCustomer, (req, res) => {
-    const plan = CUSTOMER_PLANS[String(req.body.planId || "")];
-    const currency = String(req.body.currency || "").toUpperCase();
-    if (!plan || !CRYPTO_WALLETS[currency]) return res.status(400).json({ success: false, error: "Choose a valid plan and payment currency." });
-    const subscription = saveCustomerSubscription(req.customer.id, plan.id, currency, plan.price, "");
-    res.json({ success: true, subscription, wallet: CRYPTO_WALLETS[currency] });
+    res.status(410).json({ success: false, error: "Checkout is temporarily unavailable." });
 });
 
 app.post("/api/customer/payment", requireCustomer, (req, res) => {
-    const current = getCustomerSubscription(req.customer.id);
-    const transactionHash = String(req.body.transactionHash || "").trim();
-    if (!current) return res.status(400).json({ success: false, error: "Choose a plan first." });
-    if (!/^[a-zA-Z0-9:_-]{16,120}$/.test(transactionHash)) return res.status(400).json({ success: false, error: "Enter a valid transaction hash." });
-    const subscription = saveCustomerSubscription(req.customer.id, current.plan_id, current.crypto_currency, current.amount_usd, transactionHash);
-    res.json({ success: true, subscription });
+    res.status(410).json({ success: false, error: "Payment submission is temporarily unavailable." });
+});
+
+app.get("/api/customer/channels", requireCustomer, (req, res) => {
+    res.json({ success: true, channels: getCustomerChannels(req.customer.id) });
+});
+
+app.post("/api/customer/channels", requireCustomer, (req, res) => {
+    const channelName = String(req.body.channelName || "").trim().replace(/^@/, "");
+    if (!/^[a-zA-Z0-9_]{2,40}$/.test(channelName)) return res.status(400).json({ success: false, error: "Enter a valid Kick channel name." });
+    try {
+        const channel = createCustomerChannel(req.customer.id, channelName);
+        const streamer = ensureMainStreamer(channelName);
+        res.json({ success: true, channel, streamer: { id: streamer.id, slug: streamer.slug } });
+    }
+    catch (error) { res.status(409).json({ success: false, error: "That channel is already saved." }); }
+});
+
+app.delete("/api/customer/channels/:id", requireCustomer, (req, res) => {
+    const result = deleteCustomerChannel(req.customer.id, Number(req.params.id));
+    res.status(result.changes ? 200 : 404).json({ success: Boolean(result.changes), error: result.changes ? undefined : "Channel not found." });
+});
+
+app.get("/api/customer/comment-options", requireCustomer, (req, res) => {
+    res.json({ success: true, options: getCustomerCommentOptions(req.customer.id) });
+});
+
+app.post("/api/customer/comment-options", requireCustomer, (req, res) => {
+    const title = String(req.body.title || "").trim();
+    const comments = String(req.body.comments || "").split(/\r?\n/).map(value => value.trim()).filter(Boolean);
+    if (title.length < 2 || title.length > 60) return res.status(400).json({ success: false, error: "Enter a title between 2 and 60 characters." });
+    if (!comments.length || comments.length > 200) return res.status(400).json({ success: false, error: "Add between 1 and 200 comments." });
+    if (comments.some(comment => comment.length > 500)) return res.status(400).json({ success: false, error: "Each comment must be 500 characters or less." });
+    const commentMode = req.body.commentMode === "sequential" ? "sequential" : "random";
+    const avoidRepeats = req.body.avoidRepeats !== false;
+    res.json({ success: true, option: createCustomerCommentOption(req.customer.id, title, comments, commentMode, avoidRepeats) });
+});
+
+app.get("/api/admin/customer-inputs", (req, res) => {
+    if (!hasWebsiteAccess(req)) return res.status(401).json({ success: false, error: "Administrator access required." });
+    res.json({ success: true, customers: getAdminCustomerInputs() });
+});
+
+app.patch("/api/admin/customer-inputs/:type/:id", (req, res) => {
+    if (!hasWebsiteAccess(req)) return res.status(401).json({ success: false, error: "Administrator access required." });
+    const type = String(req.params.type); const id = Number(req.params.id);
+    if (!Number.isInteger(id) || !["channel", "option", "setup"].includes(type)) return res.status(400).json({ success: false, error: "Invalid customer input." });
+    const values = {
+        channelName: String(req.body.channelName || "").trim().replace(/^@/, ""),
+        title: String(req.body.title || "").trim(), setupName: String(req.body.setupName || "").trim(),
+        commentMode: req.body.commentMode === "sequential" ? "sequential" : "random", avoidRepeats: req.body.avoidRepeats !== false
+    };
+    if (type === "channel" && !/^[a-zA-Z0-9_]{2,40}$/.test(values.channelName)) return res.status(400).json({ success: false, error: "Enter a valid channel name." });
+    if (type === "option" && (values.title.length < 2 || values.title.length > 60)) return res.status(400).json({ success: false, error: "Enter a valid preset name." });
+    if (type === "setup" && (values.setupName.length < 2 || values.setupName.length > 60)) return res.status(400).json({ success: false, error: "Enter a valid setup name." });
+    try { const result = adminUpdateCustomerInput(type, id, values); res.status(result.changes ? 200 : 404).json({ success: Boolean(result.changes), error: result.changes ? undefined : "Customer input not found." }); }
+    catch (error) { res.status(409).json({ success: false, error: "That value is already in use." }); }
+});
+
+app.delete("/api/admin/customer-inputs/:type/:id", (req, res) => {
+    if (!hasWebsiteAccess(req)) return res.status(401).json({ success: false, error: "Administrator access required." });
+    const type = String(req.params.type); const id = Number(req.params.id);
+    if (!Number.isInteger(id) || !["channel", "option", "setup"].includes(type)) return res.status(400).json({ success: false, error: "Invalid customer input." });
+    const result = adminDeleteCustomerInput(type, id);
+    res.status(result.changes ? 200 : 404).json({ success: Boolean(result.changes), error: result.changes ? undefined : "Customer input not found." });
+});
+
+app.delete("/api/admin/customers/:id", (req, res) => {
+    if (!hasWebsiteAccess(req)) return res.status(401).json({ success: false, error: "Administrator access required." });
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return res.status(400).json({ success: false, error: "Invalid customer account." });
+    const deleted = adminDeleteCustomerAccount(id);
+    if (!deleted) return res.status(404).json({ success: false, error: "Customer account not found." });
+    res.json({ success: true, customer: { id: deleted.id, username: deleted.username } });
+});
+
+app.post("/api/admin/customers/:id/tokens", (req,res)=>{if(!hasWebsiteAccess(req))return res.status(401).json({success:false,error:"Administrator access required."});const amount=Math.floor(Number(req.body.amount));if(!Number.isInteger(amount)||amount<1||amount>10000)return res.status(400).json({success:false,error:"Grant between 1 and 10,000 tokens."});const wallet=grantCustomerTokens(Number(req.params.id),amount,String(req.body.reason||"Admin token grant").slice(0,120));if(!wallet)return res.status(404).json({success:false,error:"Customer not found."});res.json({success:true,wallet});});
+
+app.delete("/api/customer/comment-options/:id", requireCustomer, (req, res) => {
+    const result = deleteCustomerCommentOption(req.customer.id, Number(req.params.id));
+    res.status(result.changes ? 200 : 404).json({ success: Boolean(result.changes), error: result.changes ? undefined : "Comment option not found." });
+});
+
+app.get("/api/customer/channel-setups", requireCustomer, (req, res) => {
+    res.json({ success: true, setups: getCustomerChannelSetups(req.customer.id) });
+});
+
+app.get("/api/customer/tokens", requireCustomer, (req, res) => res.json({ success: true, wallet: getTokenWallet(req.customer.id), transactions: getTokenTransactions(req.customer.id) }));
+app.post("/api/customer/channel-setups/:id/submit", requireCustomer, async (req, res) => {
+    const setupId = Number(req.params.id);
+    const setup = getCustomerSetupForService(req.customer.id, setupId);
+    if (!setup) return res.status(404).json({ success: false, error: "Setup not found." });
+    if (getTokenWallet(req.customer.id).balance < 1) return res.status(402).json({ success: false, error: "You need at least 1 token to run this stream." });
+
+    try {
+        const streamer = ensureMainStreamer(setup.channel_name);
+        const presetResult = savePreset({
+            name: `Customer ${req.customer.id} · Setup ${setup.id}`,
+            preset_type: "regular",
+            channel: setup.channel_name,
+            comments: setup.comments,
+            mode: setup.comment_mode,
+            distribution_mode: "rotate",
+            avoid_repeats: setup.avoid_repeats,
+            min_delay: 30,
+            max_delay: 90
+        });
+        const slotIds = getConnectedAccountSlots().filter(slot => slot.enabled && slot.account_id).map(slot => Number(slot.id));
+        if (!slotIds.length) return res.status(409).json({ success: false, error: "The service has no connected sender accounts available yet." });
+
+        replaceStreamerAccounts(streamer.id, slotIds, slotIds);
+        replaceStreamerComments(streamer.id, setup.comments);
+        updateStreamerAutomation(streamer.id, { accountSlotId: slotIds[0], presetId: presetResult.id, autoCommentEnabled: true, offlineBufferSeconds: 180 });
+
+        const result = submitSetupWithToken(req.customer.id, setupId);
+        if (result.error) return res.status(result.error.includes("token") ? 402 : 409).json({ success: false, error: result.error });
+        const activation = await invokeAutoStartStreamer(streamer.id, { presetId: presetResult.id, offlineBufferSeconds: 180 });
+        res.json({ success: true, ...result, activation: activation.job });
+    }
+    catch (error) {
+        res.status(500).json({ success: false, error: error.message || "Could not activate the stream service." });
+    }
+});
+
+app.get("/api/customer/preferences", requireCustomer, (req, res) => {
+    res.json({ success: true, preferences: getCustomerPreferences(req.customer.id) });
+});
+
+app.put("/api/customer/preferences", requireCustomer, (req, res) => {
+    const displayName = String(req.body.displayName || "").trim();
+    const accent = String(req.body.accent || "green");
+    const density = String(req.body.density || "comfortable");
+    const defaultTab = String(req.body.defaultTab || "channelsPanel");
+    if (displayName.length > 40) return res.status(400).json({ success: false, error: "Display name must be 40 characters or less." });
+    if (!["green", "blue", "violet", "amber"].includes(accent) || !["comfortable", "compact"].includes(density) || !["overviewPanel", "channelsPanel", "commentsPanel", "setupsPanel"].includes(defaultTab)) return res.status(400).json({ success: false, error: "Choose valid workspace preferences." });
+    res.json({ success: true, preferences: saveCustomerPreferences(req.customer.id, { displayName, accent, density, defaultTab }) });
+});
+
+app.post("/api/customer/channel-setups", requireCustomer, (req, res) => {
+    const setupName = String(req.body.setupName || "").trim();
+    if (setupName.length < 2 || setupName.length > 60) return res.status(400).json({ success: false, error: "Enter a setup name between 2 and 60 characters." });
+    try {
+        const setup = createCustomerChannelSetup(req.customer.id, setupName, Number(req.body.channelId), Number(req.body.commentOptionId));
+        if (!setup) return res.status(400).json({ success: false, error: "Choose one of your channels and comment sets." });
+        res.json({ success: true, setup });
+    } catch (error) { res.status(409).json({ success: false, error: "That channel and comment-set pairing already exists." }); }
+});
+
+app.delete("/api/customer/channel-setups/:id", requireCustomer, (req, res) => {
+    const result = deleteCustomerChannelSetup(req.customer.id, Number(req.params.id));
+    res.status(result.changes ? 200 : 404).json({ success: Boolean(result.changes), error: result.changes ? undefined : "Setup not found." });
 });
 
 app.get("/api/auth/status", (req, res) => {
@@ -657,6 +809,14 @@ function randomDelaySeconds() {
             Math.random() * (max - min + 1)
         ) + min
     );
+}
+
+function randomDifferentAccountIndex(currentIndex, accountCount) {
+    const count = Math.max(0, Number(accountCount) || 0);
+    if (count <= 1) return 0;
+    const current = ((Number(currentIndex) || 0) % count + count) % count;
+    const offset = 1 + Math.floor(Math.random() * (count - 1));
+    return (current + offset) % count;
 }
 
 function pickComment() {
@@ -1106,9 +1266,10 @@ async function runCommenterOnce() {
             `${account.name} → ${commenter.channelSlug}: ${message}`
         );
 
-        commenter.accountIndex =
-            (commenter.accountIndex + 1) %
-            Math.max(commenter.accountIds.length, 1);
+        commenter.accountIndex = randomDifferentAccountIndex(
+            commenter.accountIndex,
+            commenter.accountIds.length
+        );
 
         scheduleNext(
             randomDelaySeconds()
@@ -1255,6 +1416,20 @@ function getPublicCommenterStatus() {
 
 const streamerAutomationJobs = new Map();
 
+function clearExpiredManualBurst(job) {
+    if (!job || !job.manualBurstUntil || Number(job.manualBurstUntil) > Date.now()) return false;
+    job.manualBurstUntil = null;
+    job.manualBurstComments = null;
+    job.manualBurstPresetId = null;
+    job.manualBurstPresetName = null;
+    job.manualBurstSize = null;
+    job.manualBurstGapSeconds = null;
+    job.burstRemaining = job.burstSize;
+    job.lastMessage = "";
+    console.log(`[Auto @${job.channelSlug}] Optional burst finished; resumed regular preset ${job.presetName}.`);
+    return true;
+}
+
 function applyPresetToAutomationJob(job, preset, reason = "Preset updated") {
     if (!job || !preset || !Array.isArray(preset.comments) || preset.comments.length === 0) return false;
 
@@ -1302,7 +1477,9 @@ function hotReloadPresetForActiveJobs(presetId, reason = "Preset hot-reloaded") 
 }
 
 function getPublicStreamerAutomationJobs() {
-    return [...streamerAutomationJobs.values()].map(job => ({
+    return [...streamerAutomationJobs.values()].map(job => {
+        clearExpiredManualBurst(job);
+        return ({
         streamerId: job.streamerId,
         channel: job.channelSlug,
         running: job.running,
@@ -1328,7 +1505,8 @@ function getPublicStreamerAutomationJobs() {
         nextSendAt: job.nextSendAt,
         lastSentAt: job.lastSentAt,
         lastError: job.lastError
-    }));
+        });
+    });
 }
 
 function stopStreamerAutomationJob(streamerId, reason = "Stopped by user.") {
@@ -1348,6 +1526,7 @@ function stopStreamerAutomationJob(streamerId, reason = "Stopped by user.") {
 }
 
 function pickStreamerAutomationComment(job) {
+    clearExpiredManualBurst(job);
     const manualBurstActive = Number(job.manualBurstUntil || 0) > Date.now();
     let commentPool = manualBurstActive && Array.isArray(job.manualBurstComments)
         ? job.manualBurstComments
@@ -1406,6 +1585,7 @@ async function runStreamerAutomationJobOnce(job) {
     job.timer = null;
     job.nextSendAt = null;
     if (!job.running || !job.armed || !streamerAutomationJobs.has(job.streamerId)) return;
+    clearExpiredManualBurst(job);
 
     const accountId = job.accountIds[job.accountIndex % job.accountIds.length];
     const account = getAccountById(accountId);
@@ -1439,7 +1619,7 @@ async function runStreamerAutomationJobOnce(job) {
                 job.burstRemaining -= 1;
             }
             else {
-                job.accountIndex = (job.accountIndex + 1) % job.accountIds.length;
+                job.accountIndex = randomDifferentAccountIndex(job.accountIndex, job.accountIds.length);
                 job.burstRemaining = job.manualBurstSize;
             }
             scheduleStreamerAutomationJob(job, job.manualBurstGapSeconds);
@@ -1449,15 +1629,8 @@ async function runStreamerAutomationJobOnce(job) {
             scheduleStreamerAutomationJob(job, job.burstGapSeconds);
         }
         else {
-            if (job.manualBurstUntil) {
-                job.manualBurstUntil = null;
-                job.manualBurstComments = null;
-                job.manualBurstPresetId = null;
-                job.manualBurstPresetName = null;
-                job.manualBurstSize = null;
-                job.manualBurstGapSeconds = null;
-            }
-            job.accountIndex = (job.accountIndex + 1) % job.accountIds.length;
+            clearExpiredManualBurst(job);
+            job.accountIndex = randomDifferentAccountIndex(job.accountIndex, job.accountIds.length);
             job.burstRemaining = job.burstSize;
             const delay = job.minDelay + Math.floor(Math.random() * (job.maxDelay - job.minDelay + 1));
             scheduleStreamerAutomationJob(job, delay);
@@ -1523,6 +1696,7 @@ async function checkAllStreamerAutomationJobs() {
             }
 
             if (livestream) {
+                job.hasDetectedLive = true;
                 job.liveState = "live";
                 job.offlineSince = null;
                 if (!job.running) {
@@ -1532,6 +1706,15 @@ async function checkAllStreamerAutomationJobs() {
                 }
             }
             else {
+                if (!job.hasDetectedLive) {
+                    job.liveState = "waiting";
+                    job.offlineSince = null;
+                    if (job.timer) clearTimeout(job.timer);
+                    job.timer = null;
+                    job.running = false;
+                    job.nextSendAt = null;
+                    continue;
+                }
                 if (!job.offlineSince) job.offlineSince = Date.now();
                 const offlineSeconds = Math.floor((Date.now() - job.offlineSince) / 1000);
                 job.liveState = offlineSeconds < job.offlineBufferSeconds ? "buffering" : "waiting";
@@ -2383,7 +2566,7 @@ app.patch("/api/streamers/:id/accounts", (req, res) => {
     }
 });
 
-app.post("/api/streamers/:id/auto-start", async (req, res) => {
+autoStartStreamerHandler = async (req, res) => {
     try {
         const streamerId = Number(req.params.id);
         const streamer = getStreamerById(streamerId);
@@ -2433,7 +2616,7 @@ app.post("/api/streamers/:id/auto-start", async (req, res) => {
             broadcasterUserId: channel.broadcaster_user_id,
             accountIds: freshAccounts.map(account => Number(account.id)),
             allAccountIds: freshAccounts.map(account => Number(account.id)),
-            accountIndex: 0,
+            accountIndex: Math.floor(Math.random() * Math.max(freshAccounts.length, 1)),
             comments: [...preset.comments],
             presetName: preset.name || null,
             mode: preset.mode === "sequential" ? "sequential" : "random",
@@ -2451,6 +2634,7 @@ app.post("/api/streamers/:id/auto-start", async (req, res) => {
             maxDelay: Math.max(5, Number(preset.max_delay) || 5),
             offlineBufferSeconds: Math.floor(requestedOfflineBuffer),
             offlineSince: null,
+            hasDetectedLive: false,
             running: false,
             armed: true,
             streamLive: null,
@@ -2494,11 +2678,44 @@ app.post("/api/streamers/:id/auto-start", async (req, res) => {
         console.error("Start streamer automation error:", error);
         res.status(500).json({ success: false, error: error.message || "Could not enable auto-detect." });
     }
-});
+};
+app.post("/api/streamers/:id/auto-start", autoStartStreamerHandler);
+
+let autoDetectReconcileBusy = false;
+async function reconcileSavedAutoDetect() {
+    if (autoDetectReconcileBusy) return;
+    autoDetectReconcileBusy = true;
+    try {
+        for (const streamer of getStreamers()) {
+            if (!streamer.auto_comment_enabled || streamerAutomationJobs.has(Number(streamer.id))) continue;
+            if (!streamer.preset_id || !(streamer.assigned_accounts || []).some(item => item.is_active_sender && item.account_id && item.enabled)) continue;
+            try {
+                await invokeAutoStartStreamer(streamer.id, {
+                    presetId: streamer.preset_id,
+                    offlineBufferSeconds: streamer.offline_buffer_seconds || 180
+                });
+            }
+            catch (error) {
+                console.warn(`[Auto @${streamer.slug}] Saved auto-detect could not be armed: ${error.message}`);
+            }
+        }
+    }
+    finally {
+        autoDetectReconcileBusy = false;
+    }
+}
 
 app.post("/api/streamers/:id/auto-stop", (req, res) => {
     const streamerId = Number(req.params.id);
+    const streamer = getStreamerById(streamerId);
+    if (!streamer) return res.status(404).json({ success: false, error: "Streamer not found." });
     stopStreamerAutomationJob(streamerId);
+    updateStreamerAutomation(streamerId, {
+        accountSlotId: streamer.account_slot_id,
+        presetId: streamer.preset_id,
+        autoCommentEnabled: false,
+        offlineBufferSeconds: streamer.offline_buffer_seconds
+    });
     res.json({ success: true, jobs: getPublicStreamerAutomationJobs() });
 });
 
@@ -4088,7 +4305,7 @@ app.post(
             commenter.accountIds =
                 freshAccounts.map(item => Number(item.id));
 
-            commenter.accountIndex = 0;
+            commenter.accountIndex = Math.floor(Math.random() * Math.max(freshAccounts.length, 1));
 
             commenter.accountName =
                 useAllConnected
@@ -4230,6 +4447,16 @@ setInterval(
 setInterval(
     checkAllStreamerAutomationJobs,
     15000
+).unref();
+
+setInterval(
+    reconcileSavedAutoDetect,
+    30000
+).unref();
+
+setTimeout(
+    reconcileSavedAutoDetect,
+    2000
 ).unref();
 
 app.listen(PORT, () => {
