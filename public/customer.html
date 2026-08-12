@@ -1,7 +1,8 @@
 <!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>My plan · KickFlow</title><meta name="theme-color" content="#090b09"><link rel="icon" href="kickflow-icon.png?v=1" type="image/png"><link rel="stylesheet" href="style.css?v=20260812-customer1"></head>
 <body class="customer-page-body"><main class="customer-shell">
-<header class="customer-topbar"><a class="customer-logo" href="/customer"><img src="kickflow-icon.png?v=1" alt=""><span><strong>KickFlow</strong><small>Customer portal</small></span></a><div><span id="customerName"></span><button id="customerLogout" class="secondary-button" type="button">Log out</button></div></header>
+<header class="customer-topbar"><a class="customer-logo" href="/customer"><img src="kickflow-icon.png?v=1" alt=""><span><strong>KickFlow</strong><small>Customer portal</small></span></a><div><span id="customerName"></span><a id="customerSignIn" class="secondary-button hidden-card" href="/login">Sign in</a><button id="customerLogout" class="secondary-button" type="button">Log out</button></div></header>
+<div id="testModeBanner" class="test-mode-banner hidden-card"><strong>Public preview</strong><span>You can explore plans while testing. Sign in or register to start checkout.</span></div>
 <section class="customer-hero"><span class="auth-eyebrow">WORKSPACE ACCESS</span><h1>Choose the setup that fits your stream.</h1><p>Plans are billed monthly in USD and paid with stablecoin. Your access is activated after the transaction is verified.</p></section>
 <section id="planGrid" class="plan-grid" aria-label="Available plans"></section>
 <section id="checkoutCard" class="card customer-checkout hidden-card"><div class="card-header"><div><h2>Complete crypto payment</h2><p id="checkoutSummary"></p></div><span id="paymentStatus" class="status-pill stopped">PENDING</span></div>

@@ -3505,6 +3505,7 @@ textarea { line-height: 1.55; resize: vertical; }
 .customer-topbar > div { display: flex; align-items: center; gap: 14px; color: var(--muted); font-size: 13px; }
 .customer-logo { display: flex; align-items: center; gap: 12px; color: var(--text); text-decoration: none; }
 .customer-logo img { width: 38px; height: 38px; }
+.test-mode-banner { display: flex; align-items: center; gap: 12px; margin-top: 18px; padding: 11px 14px; border: 1px solid rgba(83,252,24,.22); border-radius: 10px; color: #aeb7af; background: rgba(83,252,24,.045); font-size: 12px; }.test-mode-banner strong { color: var(--kick); text-transform: uppercase; letter-spacing: .08em; }.test-mode-banner.hidden-card { display: none; }
 .customer-logo span { display: grid; gap: 2px; }.customer-logo strong { font-size: 18px; }.customer-logo small { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; }
 .customer-hero { max-width: 750px; padding: 78px 0 46px; }.customer-hero h1 { margin: 12px 0 16px; font-size: clamp(40px, 6vw, 70px); line-height: .98; letter-spacing: -.055em; }.customer-hero p { max-width: 650px; color: var(--muted); font-size: 17px; line-height: 1.65; }
 .plan-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; align-items: stretch; }

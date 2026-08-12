@@ -222,7 +222,6 @@ function requireCustomer(req, res, next) {
 
 app.get(["/login", "/register"], (req, res) => res.sendFile(path.join(publicDirectory, "customer-auth.html")));
 app.get("/customer", (req, res) => {
-    if (!req.session.customerUserId) return res.redirect("/login");
     res.sendFile(path.join(publicDirectory, "customer.html"));
 });
 app.get("/customer.js", (req, res) => res.sendFile(path.join(publicDirectory, "customer.js")));
@@ -231,6 +230,10 @@ app.get("/customer-auth.js", (req, res) => res.sendFile(path.join(publicDirector
 app.get("/api/customer/session", (req, res) => {
     const user = req.session.customerUserId && getAppUserById(req.session.customerUserId);
     res.json({ success: true, authenticated: Boolean(user), user: user ? customerPublicUser(user) : null });
+});
+
+app.get("/api/customer/plans", (req, res) => {
+    res.json({ success: true, plans: Object.values(CUSTOMER_PLANS) });
 });
 
 app.post("/api/customer/register", async (req, res) => {

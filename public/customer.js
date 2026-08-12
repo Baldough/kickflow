@@ -14,7 +14,17 @@ function showSubscription() {
     if (subscription.transaction_hash) showMessage("Payment submitted. Access will activate after on-chain verification.", true);
 }
 async function load() {
-    const session = await fetch("/api/customer/session").then(r => r.json()); if (!session.authenticated) return location.replace("/login"); document.getElementById("customerName").textContent = session.user.username;
+    const session = await fetch("/api/customer/session").then(r => r.json());
+    if (!session.authenticated) {
+        document.getElementById("customerName").textContent = "Guest preview";
+        document.getElementById("customerLogout").classList.add("hidden-card");
+        document.getElementById("customerSignIn").classList.remove("hidden-card");
+        document.getElementById("testModeBanner").classList.remove("hidden-card");
+        const data = await fetch("/api/customer/plans").then(r => r.json()); plans = data.plans; renderPlans();
+        planGrid.querySelectorAll("[data-plan]").forEach(button => button.addEventListener("click", event => { event.stopImmediatePropagation(); location.href = `/register?plan=${button.dataset.plan}`; }, { capture: true }));
+        return;
+    }
+    document.getElementById("customerName").textContent = session.user.username;
     const data = await fetch("/api/customer/subscription").then(r => r.json()); plans = data.plans; subscription = data.subscription; renderPlans(); showSubscription();
 }
 document.getElementById("createCheckout").addEventListener("click", async () => {

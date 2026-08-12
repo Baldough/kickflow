@@ -19,6 +19,7 @@ test("customer plans and crypto checkout routes are present", () => {
     assert.match(server, /CUSTOMER_PLANS/);
     assert.match(server, /\/api\/customer\/register/);
     assert.match(server, /\/api\/customer\/checkout/);
+    assert.match(server, /\/api\/customer\/plans/);
     assert.match(read("public/customer.html"), /Complete crypto payment/);
 });
 
