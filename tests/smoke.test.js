@@ -8,10 +8,18 @@ const root = path.resolve(__dirname, "..");
 const read = file => fs.readFileSync(path.join(root, file), "utf8");
 
 test("JavaScript entry points parse", () => {
-    for (const file of ["server.js", "public/pagination.js", "public/app.js", "public/logs.js", "public/login.js"]) {
+    for (const file of ["server.js", "public/pagination.js", "public/app.js", "public/logs.js", "public/login.js", "public/customer-auth.js", "public/customer.js"]) {
         const result = spawnSync(process.execPath, ["--check", path.join(root, file)], { encoding: "utf8" });
         assert.equal(result.status, 0, `${file}: ${result.stderr}`);
     }
+});
+
+test("customer plans and crypto checkout routes are present", () => {
+    const server = read("server.js");
+    assert.match(server, /CUSTOMER_PLANS/);
+    assert.match(server, /\/api\/customer\/register/);
+    assert.match(server, /\/api\/customer\/checkout/);
+    assert.match(read("public/customer.html"), /Complete crypto payment/);
 });
 
 test("production credentials fail closed", () => {

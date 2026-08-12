@@ -3495,6 +3495,30 @@ textarea { line-height: 1.55; resize: vertical; }
     .streamer-burst-control .streamer-burst-preset { grid-column: 1 / -1; }
 }
 
+/* Customer access and subscription portal */
+.customer-auth-shell { min-height: 660px; }
+.admin-entry-link { margin-top: 22px; color: #778078; font-size: 12px; text-align: center; text-decoration: none; }
+.admin-entry-link:hover { color: var(--kick); }
+.customer-page-body { min-height: 100vh; background: radial-gradient(circle at 70% 0, rgba(83,252,24,.08), transparent 32%), #080a08; }
+.customer-shell { width: min(1180px, calc(100% - 40px)); margin: 0 auto; padding-bottom: 80px; }
+.customer-topbar { display: flex; align-items: center; justify-content: space-between; min-height: 82px; border-bottom: 1px solid var(--ui-border-soft); }
+.customer-topbar > div { display: flex; align-items: center; gap: 14px; color: var(--muted); font-size: 13px; }
+.customer-logo { display: flex; align-items: center; gap: 12px; color: var(--text); text-decoration: none; }
+.customer-logo img { width: 38px; height: 38px; }
+.customer-logo span { display: grid; gap: 2px; }.customer-logo strong { font-size: 18px; }.customer-logo small { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; }
+.customer-hero { max-width: 750px; padding: 78px 0 46px; }.customer-hero h1 { margin: 12px 0 16px; font-size: clamp(40px, 6vw, 70px); line-height: .98; letter-spacing: -.055em; }.customer-hero p { max-width: 650px; color: var(--muted); font-size: 17px; line-height: 1.65; }
+.plan-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; align-items: stretch; }
+.plan-card { position: relative; display: flex; flex-direction: column; min-height: 390px; padding: 30px; border: 1px solid var(--ui-border); border-radius: 18px; background: linear-gradient(150deg, #121712, #0c0f0c); }
+.plan-card.featured { border-color: rgba(83,252,24,.45); box-shadow: 0 22px 60px rgba(0,0,0,.28), inset 0 1px rgba(83,252,24,.08); }
+.plan-popular { position: absolute; top: 20px; right: 20px; color: var(--kick); font-size: 9px; font-weight: 850; letter-spacing: .12em; }
+.plan-card h2 { margin: 0 0 24px; font-size: 22px; }.plan-price { display: flex; align-items: baseline; gap: 7px; }.plan-price strong { font-size: 48px; letter-spacing: -.04em; }.plan-price span { color: var(--muted); }
+.plan-card ul { flex: 1; display: grid; align-content: start; gap: 13px; margin: 28px 0; padding: 0; list-style: none; color: #bbc4bc; font-size: 13px; }.plan-card li::before { content: "✓"; margin-right: 10px; color: var(--kick); font-weight: 800; }.plan-card button { width: 100%; min-height: 46px; }
+.customer-checkout { margin-top: 28px; scroll-margin-top: 24px; }.checkout-grid { display: grid; grid-template-columns: minmax(220px, 1fr) auto; align-items: end; gap: 14px; padding: 22px; }.checkout-grid button { min-height: 44px; }
+.payment-details { display: grid; gap: 16px; margin: 0 22px 22px; padding: 20px; border: 1px solid rgba(83,252,24,.22); border-radius: 12px; background: rgba(83,252,24,.035); }.payment-details > div { display: grid; gap: 6px; }.payment-details span { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }.payment-details strong { font-size: 24px; }.payment-details code { overflow-wrap: anywhere; color: #dfffd6; font-size: 13px; }.payment-details p { color: #919b92; font-size: 12px; }.payment-details form { display: grid; grid-template-columns: 1fr auto; align-items: end; gap: 12px; }.payment-details form label > span { display: block; margin-bottom: 8px; }.payment-details form input { width: 100%; }
+.customer-checkout > .auth-message { margin: 0 22px 22px; }.auth-message.success { border-color: rgba(83,252,24,.28); color: #a5ff87; background: rgba(83,252,24,.06); }
+@media (max-width: 800px) { .plan-grid { grid-template-columns: 1fr; }.plan-card { min-height: 330px; }.customer-hero { padding-top: 52px; }.checkout-grid, .payment-details form { grid-template-columns: 1fr; } }
+@media (max-width: 520px) { .customer-shell { width: min(100% - 24px, 1180px); }.customer-topbar > div > span { display: none; }.customer-hero h1 { font-size: 42px; }.plan-card { padding: 24px; } }
+
 /* Compact sub-window dialogs */
 body.modal-open { overflow: hidden; }
 .selection-dialog-trigger {

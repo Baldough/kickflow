@@ -56,6 +56,19 @@ db.exec(`
         last_login_at INTEGER
     );
 
+    CREATE TABLE IF NOT EXISTS customer_subscriptions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL UNIQUE,
+        plan_id TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        crypto_currency TEXT NOT NULL,
+        amount_usd REAL NOT NULL,
+        transaction_hash TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES app_users(id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS presets (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL UNIQUE,
@@ -650,6 +663,32 @@ function updateAppUserLogin(id) {
         SET last_login_at = ?
         WHERE id = ?
     `).run(Date.now(), id);
+}
+
+function getCustomerSubscription(userId) {
+    return db.prepare(`
+        SELECT id, user_id, plan_id, status, crypto_currency, amount_usd,
+               transaction_hash, created_at, updated_at
+        FROM customer_subscriptions WHERE user_id = ?
+    `).get(userId);
+}
+
+function saveCustomerSubscription(userId, planId, currency, amountUsd, transactionHash) {
+    const now = Date.now();
+    db.prepare(`
+        INSERT INTO customer_subscriptions (
+            user_id, plan_id, status, crypto_currency, amount_usd,
+            transaction_hash, created_at, updated_at
+        ) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET
+            plan_id = excluded.plan_id,
+            status = 'pending',
+            crypto_currency = excluded.crypto_currency,
+            amount_usd = excluded.amount_usd,
+            transaction_hash = excluded.transaction_hash,
+            updated_at = excluded.updated_at
+    `).run(userId, planId, currency, amountUsd, transactionHash || null, now, now);
+    return getCustomerSubscription(userId);
 }
 
 function getAccountById(
@@ -2430,6 +2469,8 @@ module.exports = {
     getAppUserById,
     getAppUserByUsername,
     updateAppUserLogin,
+    getCustomerSubscription,
+    saveCustomerSubscription,
     db,
 
     saveAccount,

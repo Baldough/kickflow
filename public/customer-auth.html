@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Customer access · KickFlow</title>
+    <meta name="theme-color" content="#090b09"><link rel="icon" href="kickflow-icon.png?v=1" type="image/png">
+    <link rel="stylesheet" href="style.css?v=20260812-customer1">
+</head>
+<body class="auth-page-body">
+<main class="auth-shell customer-auth-shell">
+    <section class="auth-brand-panel">
+        <img src="kickflow-icon.png?v=1" alt="KickFlow">
+        <div><span class="auth-eyebrow">KICKFLOW CUSTOMER</span><h1>Keep your stream moving.</h1><p>Choose a workspace plan, pay securely with USDT or USDC, and track access from one place.</p></div>
+    </section>
+    <section class="auth-card">
+        <div class="auth-tabs" role="tablist"><button id="loginTab" type="button">Sign in</button><button id="registerTab" type="button">Create account</button></div>
+        <div class="auth-heading"><h2 id="authTitle">Welcome back</h2><p id="authIntro">Sign in to manage your KickFlow plan.</p></div>
+        <form id="customerAuthForm">
+            <label><span>Username</span><input id="customerUsername" name="username" autocomplete="username" minlength="3" maxlength="40" required></label>
+            <label><span>Password</span><input id="customerPassword" name="password" type="password" autocomplete="current-password" minlength="10" maxlength="128" required></label>
+            <div id="customerAuthMessage" class="auth-message hidden" role="alert"></div>
+            <button id="customerAuthSubmit" class="primary-button auth-submit" type="submit">Sign in</button>
+        </form>
+        <a class="admin-entry-link" href="/admin/login">Administrator access</a>
+    </section>
+</main>
+<script src="customer-auth.js?v=20260812-customer1"></script>
+</body></html>

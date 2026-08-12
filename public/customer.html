@@ -1,0 +1,12 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>My plan · KickFlow</title><meta name="theme-color" content="#090b09"><link rel="icon" href="kickflow-icon.png?v=1" type="image/png"><link rel="stylesheet" href="style.css?v=20260812-customer1"></head>
+<body class="customer-page-body"><main class="customer-shell">
+<header class="customer-topbar"><a class="customer-logo" href="/customer"><img src="kickflow-icon.png?v=1" alt=""><span><strong>KickFlow</strong><small>Customer portal</small></span></a><div><span id="customerName"></span><button id="customerLogout" class="secondary-button" type="button">Log out</button></div></header>
+<section class="customer-hero"><span class="auth-eyebrow">WORKSPACE ACCESS</span><h1>Choose the setup that fits your stream.</h1><p>Plans are billed monthly in USD and paid with stablecoin. Your access is activated after the transaction is verified.</p></section>
+<section id="planGrid" class="plan-grid" aria-label="Available plans"></section>
+<section id="checkoutCard" class="card customer-checkout hidden-card"><div class="card-header"><div><h2>Complete crypto payment</h2><p id="checkoutSummary"></p></div><span id="paymentStatus" class="status-pill stopped">PENDING</span></div>
+<div class="checkout-grid"><div class="field"><label>Payment currency</label><select id="currencySelect"><option value="USDT">USDT · TRC20</option><option value="USDC">USDC · ERC20</option></select></div><button id="createCheckout" class="primary-button" type="button">Generate payment details</button></div>
+<div id="paymentDetails" class="payment-details hidden-card"><div><span>Send exactly</span><strong id="paymentAmount"></strong></div><div><span>Wallet address</span><code id="walletAddress"></code></div><p>Use the network shown above. Payments sent on another network may be unrecoverable.</p>
+<form id="paymentForm"><label><span>Transaction hash</span><input id="transactionHash" minlength="16" maxlength="120" placeholder="Paste the transaction hash after sending" required></label><button class="primary-button" type="submit">Submit for verification</button></form></div>
+<div id="customerMessage" class="auth-message hidden" role="alert"></div></section>
+</main><script src="customer.js?v=20260812-customer1"></script></body></html>

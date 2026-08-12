@@ -56,6 +56,12 @@ const {
     distributeAccountsAcrossStreamers,
     distributeStreamerComments,
     getStreamerDistribution
+    ,createAppUser
+    ,getAppUserById
+    ,getAppUserByUsername
+    ,updateAppUserLogin
+    ,getCustomerSubscription
+    ,saveCustomerSubscription
 } = require("./database");
 
 const {
@@ -178,15 +184,117 @@ function beginAuthenticatedSession(req) {
     });
 }
 
-app.get("/login", (req, res) => {
+app.get("/admin/login", (req, res) => {
     if (hasWebsiteAccess(req)) return res.redirect("/");
     res.sendFile(path.join(publicDirectory, "login.html"));
 });
 
-app.get("/login.html", (req, res) => res.redirect("/login"));
+app.get("/admin", (req, res) => res.redirect("/"));
+app.get("/login.html", (req, res) => res.redirect("/admin/login"));
 app.get("/login.js", (req, res) => res.sendFile(path.join(publicDirectory, "login.js")));
 app.get("/style.css", (req, res) => res.sendFile(path.join(publicDirectory, "style.css")));
 app.get("/kickflow-icon.png", (req, res) => res.sendFile(path.join(publicDirectory, "kickflow-icon.png")));
+
+const CUSTOMER_PLANS = {
+    starter: { id: "starter", name: "Starter", price: 19, accounts: 3 },
+    pro: { id: "pro", name: "Pro", price: 49, accounts: 12 },
+    agency: { id: "agency", name: "Agency", price: 99, accounts: 40 }
+};
+const CRYPTO_WALLETS = {
+    USDT: process.env.CRYPTO_USDT_ADDRESS || "Contact support for the USDT wallet address",
+    USDC: process.env.CRYPTO_USDC_ADDRESS || "Contact support for the USDC wallet address"
+};
+
+function customerPasswordHash(password, salt = crypto.randomBytes(16).toString("hex")) {
+    return { salt, hash: crypto.scryptSync(password, salt, 64).toString("hex") };
+}
+
+function customerPublicUser(user) {
+    return { id: user.id, username: user.username, createdAt: user.created_at };
+}
+
+function requireCustomer(req, res, next) {
+    const user = req.session.customerUserId && getAppUserById(req.session.customerUserId);
+    if (!user) return res.status(401).json({ success: false, error: "Customer sign-in required." });
+    req.customer = user;
+    next();
+}
+
+app.get(["/login", "/register"], (req, res) => res.sendFile(path.join(publicDirectory, "customer-auth.html")));
+app.get("/customer", (req, res) => {
+    if (!req.session.customerUserId) return res.redirect("/login");
+    res.sendFile(path.join(publicDirectory, "customer.html"));
+});
+app.get("/customer.js", (req, res) => res.sendFile(path.join(publicDirectory, "customer.js")));
+app.get("/customer-auth.js", (req, res) => res.sendFile(path.join(publicDirectory, "customer-auth.js")));
+
+app.get("/api/customer/session", (req, res) => {
+    const user = req.session.customerUserId && getAppUserById(req.session.customerUserId);
+    res.json({ success: true, authenticated: Boolean(user), user: user ? customerPublicUser(user) : null });
+});
+
+app.post("/api/customer/register", async (req, res) => {
+    try {
+        if (authRateLimited(req)) return res.status(429).json({ success: false, error: "Too many attempts. Try again later." });
+        const username = String(req.body.username || "").trim();
+        const password = String(req.body.password || "");
+        if (!/^[a-zA-Z0-9._-]{3,40}$/.test(username)) return res.status(400).json({ success: false, error: "Use 3–40 letters, numbers, dots, dashes, or underscores." });
+        if (password.length < 10) return res.status(400).json({ success: false, error: "Password must be at least 10 characters." });
+        if (getAppUserByUsername(username)) return res.status(409).json({ success: false, error: "That username is already registered." });
+        const secured = customerPasswordHash(password);
+        const user = createAppUser(username, secured.hash, secured.salt);
+        await beginAuthenticatedSession(req);
+        req.session.customerUserId = user.id;
+        req.session.save(error => error ? res.status(500).json({ success: false, error: "Could not start your session." }) : res.json({ success: true, user: customerPublicUser(user) }));
+    } catch (error) {
+        console.error("Customer registration error:", error);
+        res.status(500).json({ success: false, error: "Could not create the account." });
+    }
+});
+
+app.post("/api/customer/login", async (req, res) => {
+    try {
+        if (authRateLimited(req)) return res.status(429).json({ success: false, error: "Too many attempts. Try again later." });
+        const user = getAppUserByUsername(String(req.body.username || "").trim());
+        if (!user) return res.status(401).json({ success: false, error: "Incorrect username or password." });
+        const supplied = customerPasswordHash(String(req.body.password || ""), user.password_salt).hash;
+        if (!crypto.timingSafeEqual(Buffer.from(supplied, "hex"), Buffer.from(user.password_hash, "hex"))) return res.status(401).json({ success: false, error: "Incorrect username or password." });
+        authAttempts.delete(req.ip || req.socket.remoteAddress || "unknown");
+        await beginAuthenticatedSession(req);
+        req.session.customerUserId = user.id;
+        updateAppUserLogin(user.id);
+        req.session.save(error => error ? res.status(500).json({ success: false, error: "Could not start your session." }) : res.json({ success: true, user: customerPublicUser(user) }));
+    } catch (error) {
+        console.error("Customer login error:", error);
+        res.status(500).json({ success: false, error: "Could not sign in." });
+    }
+});
+
+app.post("/api/customer/logout", (req, res) => {
+    delete req.session.customerUserId;
+    req.session.save(error => error ? res.status(500).json({ success: false }) : res.json({ success: true }));
+});
+
+app.get("/api/customer/subscription", requireCustomer, (req, res) => {
+    res.json({ success: true, plans: Object.values(CUSTOMER_PLANS), wallets: CRYPTO_WALLETS, subscription: getCustomerSubscription(req.customer.id) || null });
+});
+
+app.post("/api/customer/checkout", requireCustomer, (req, res) => {
+    const plan = CUSTOMER_PLANS[String(req.body.planId || "")];
+    const currency = String(req.body.currency || "").toUpperCase();
+    if (!plan || !CRYPTO_WALLETS[currency]) return res.status(400).json({ success: false, error: "Choose a valid plan and payment currency." });
+    const subscription = saveCustomerSubscription(req.customer.id, plan.id, currency, plan.price, "");
+    res.json({ success: true, subscription, wallet: CRYPTO_WALLETS[currency] });
+});
+
+app.post("/api/customer/payment", requireCustomer, (req, res) => {
+    const current = getCustomerSubscription(req.customer.id);
+    const transactionHash = String(req.body.transactionHash || "").trim();
+    if (!current) return res.status(400).json({ success: false, error: "Choose a plan first." });
+    if (!/^[a-zA-Z0-9:_-]{16,120}$/.test(transactionHash)) return res.status(400).json({ success: false, error: "Enter a valid transaction hash." });
+    const subscription = saveCustomerSubscription(req.customer.id, current.plan_id, current.crypto_currency, current.amount_usd, transactionHash);
+    res.json({ success: true, subscription });
+});
 
 app.get("/api/auth/status", (req, res) => {
     const authenticated = hasWebsiteAccess(req);
@@ -251,12 +359,12 @@ app.use((req, res, next) => {
     // not carried across the external redirect.
     if (req.path === "/auth/kick/callback") return next();
     if (req.path === "/auth/kick") {
-        return res.redirect(`/login?next=${encodeURIComponent(req.originalUrl)}`);
+        return res.redirect(`/admin/login?next=${encodeURIComponent(req.originalUrl)}`);
     }
     if (req.path.startsWith("/api/")) {
         return res.status(401).json({ success: false, error: "Authentication required." });
     }
-    return res.redirect("/login");
+    return res.redirect("/admin/login");
 });
 
 app.use(express.static(publicDirectory, {
