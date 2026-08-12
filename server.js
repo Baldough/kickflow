@@ -222,8 +222,11 @@ function requireCustomer(req, res, next) {
 
 app.get(["/login", "/register"], (req, res) => res.sendFile(path.join(publicDirectory, "customer-auth.html")));
 app.get("/customer", (req, res) => {
+    if (!req.session.customerUserId) return res.redirect("/login");
     res.sendFile(path.join(publicDirectory, "customer.html"));
 });
+app.get(["/services", "/payment-test"], (req, res) => res.sendFile(path.join(publicDirectory, "customer-home.html")));
+app.get("/customer-home.js", (req, res) => res.sendFile(path.join(publicDirectory, "customer-home.js")));
 app.get("/customer.js", (req, res) => res.sendFile(path.join(publicDirectory, "customer.js")));
 app.get("/customer-auth.js", (req, res) => res.sendFile(path.join(publicDirectory, "customer-auth.js")));
 
@@ -234,6 +237,24 @@ app.get("/api/customer/session", (req, res) => {
 
 app.get("/api/customer/plans", (req, res) => {
     res.json({ success: true, plans: Object.values(CUSTOMER_PLANS) });
+});
+
+app.post("/api/payment-test", (req, res) => {
+    const plan = CUSTOMER_PLANS[String(req.body.planId || "")];
+    const currency = String(req.body.currency || "").toUpperCase();
+    if (!plan || !["USDT", "USDC"].includes(currency)) return res.status(400).json({ success: false, error: "Choose a valid test plan and currency." });
+    res.json({
+        success: true,
+        sandbox: true,
+        payment: {
+            reference: `TEST-${Date.now().toString(36).toUpperCase()}`,
+            plan: plan.name,
+            amount: plan.price,
+            currency,
+            network: currency === "USDT" ? "TRC20 Testnet" : "ERC20 Testnet",
+            address: currency === "USDT" ? "TTestKickFlowWalletNotForRealFunds" : "0xTestKickFlowWalletNotForRealFunds"
+        }
+    });
 });
 
 app.post("/api/customer/register", async (req, res) => {
