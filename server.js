@@ -226,6 +226,7 @@ app.get("/login.js", (req, res) => res.sendFile(path.join(publicDirectory, "logi
 app.get("/style.css", (req, res) => res.sendFile(path.join(publicDirectory, "style.css")));
 app.get("/admin-customer.css", (req, res) => res.sendFile(path.join(publicDirectory, "admin-customer.css")));
 app.get("/kickflow-icon.png", (req, res) => res.sendFile(path.join(publicDirectory, "kickflow-icon.png")));
+app.get("/kickflow-logo-v2.png", (req, res) => res.sendFile(path.join(publicDirectory, "kickflow-logo-v2.png")));
 
 const CUSTOMER_PLANS = {
     starter: { id: "starter", name: "Starter", price: 19, accounts: 3 },
