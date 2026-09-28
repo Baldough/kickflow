@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: kickflow
+    runtime: node
+    plan: starter
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /healthz
+    disk:
+      name: kickflow-data
+      mountPath: /opt/render/project/src/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: 22
+      - key: SESSION_SECRET
+        sync: false
+      - key: WEBSITE_PASSWORD_SALT
+        sync: false
+      - key: WEBSITE_PASSWORD_HASH
+        sync: false
+      - key: KICK_REDIRECT_URI
+        sync: false
