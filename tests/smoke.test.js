@@ -188,8 +188,15 @@ test("token charge rejects repeat submits and refunds exactly once", () => {
         const store = require(path.join(dir, "customer-database.js"));
         const user = store.createAppUser("refundtest", "aa", "bb");
         const channel = store.createCustomerChannel(user.id, "somechannel");
+        assert.equal(store.createCustomerChannel(user.id, "secondchannel"), null, "one streamer per customer");
+        store.deleteCustomerChannel(user.id, channel.id);
+        const replacement = store.createCustomerChannel(user.id, "secondchannel");
+        assert.ok(replacement, "removing the channel frees the slot");
+        store.deleteCustomerChannel(user.id, replacement.id);
+        const channelAgain = store.createCustomerChannel(user.id, "somechannel");
+        assert.ok(channelAgain);
         const option = store.createCustomerCommentOption(user.id, "Set", ["hi"]);
-        const setup = store.createCustomerChannelSetup(user.id, "Setup", channel.id, option.id);
+        const setup = store.createCustomerChannelSetup(user.id, "Setup", channelAgain.id, option.id);
         assert.ok(store.submitSetupWithToken(user.id, setup.id).error, "no tokens yet");
         store.grantCustomerTokens(user.id, 1);
         assert.equal(store.submitSetupWithToken(user.id, setup.id).wallet.balance, 0);

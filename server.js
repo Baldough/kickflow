@@ -332,6 +332,7 @@ app.post("/api/customer/channels", requireCustomer, (req, res) => {
     if (!/^[a-zA-Z0-9_]{2,40}$/.test(channelName)) return res.status(400).json({ success: false, error: "Enter a valid Kick channel name." });
     try {
         const channel = createCustomerChannel(req.customer.id, channelName);
+        if (!channel) return res.status(409).json({ success: false, error: "Your plan includes one streamer. Remove your current channel to add a different one." });
         const streamer = ensureMainStreamer(channelName);
         res.json({ success: true, channel, streamer: { id: streamer.id, slug: streamer.slug } });
     }
@@ -356,6 +357,20 @@ app.post("/api/customer/comment-options", requireCustomer, (req, res) => {
     const commentMode = req.body.commentMode === "sequential" ? "sequential" : "random";
     const avoidRepeats = req.body.avoidRepeats !== false;
     res.json({ success: true, option: createCustomerCommentOption(req.customer.id, title, comments, commentMode, avoidRepeats) });
+});
+
+// Admin presets customers may copy: regular sets only (bursts are admin tools), not ones auto-made from customer setups.
+const isCustomerPreset = preset => preset && preset.preset_type === "regular" && preset.comments.length > 0 && !preset.name.startsWith("Customer ");
+
+app.get("/api/customer/presets", requireCustomer, (req, res) => {
+    res.json({ success: true, presets: getPresets().filter(isCustomerPreset).map(preset => ({ id: preset.id, name: preset.name, mode: preset.mode, avoid_repeats: preset.avoid_repeats, comment_count: preset.comments.length, sample: preset.comments.slice(0, 3) })) });
+});
+
+app.post("/api/customer/presets/:id/use", requireCustomer, (req, res) => {
+    const preset = getPresetById(Number(req.params.id));
+    if (!isCustomerPreset(preset)) return res.status(404).json({ success: false, error: "Preset not found." });
+    const mode = preset.mode === "sequential" ? "sequential" : "random";
+    res.json({ success: true, option: createCustomerCommentOption(req.customer.id, preset.name.slice(0, 60), preset.comments, mode, preset.avoid_repeats) });
 });
 
 app.get("/api/admin/customer-inputs", (req, res) => {

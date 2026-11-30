@@ -3805,3 +3805,4 @@ body.modal-open::before {
     .compact-modal .comments-box { min-height: 260px; }
     @keyframes modal-sheet-in { from { opacity: 0; transform: translateY(18px); } }
 }
+.customer-preset-library { display: grid; gap: 10px; margin-bottom: 22px; }
