@@ -93,6 +93,16 @@ test("optional burst explicitly restores regular preset state", () => {
     assert.match(app, /burstPreset\.value = ""/);
 });
 
+test("on-demand burst does not require auto-detect readiness", () => {
+    const server = read("server.js");
+    const app = read("public/app.js");
+    assert.doesNotMatch(server, /Enable auto-detect for this streamer before starting a burst/);
+    assert.doesNotMatch(server, /The streamer must be live before starting an on-demand burst/);
+    assert.match(server, /manualBurstOnly: true/);
+    assert.match(server, /On-demand burst finished\./);
+    assert.match(app, /burstButton\.disabled = bursting/);
+});
+
 test("offline buffer only begins after a streamer was detected live", () => {
     const server = read("server.js");
     assert.match(server, /job\.hasDetectedLive = true;[\s\S]*?job\.liveState = "live"/);
@@ -146,7 +156,7 @@ test("customer submissions provision and automatically arm the main service", ()
     assert.match(server, /function ensureMainStreamer/);
     assert.match(server, /replaceStreamerAccounts\(streamer\.id, slotIds, slotIds\)/);
     assert.match(server, /await invokeAutoStartStreamer\(streamer\.id/);
-    assert.match(server, /getTokenWallet\(req\.customer\.id\)\.balance < 1/);
+    assert.match(server, /refundSetupSubmission\(req\.customer\.id, setupId\)/);
     assert.match(server, /async function reconcileSavedAutoDetect/);
     assert.match(server, /setTimeout\(\s*reconcileSavedAutoDetect/);
 });
@@ -168,4 +178,27 @@ test("CI and guarded deployment workflows exist", () => {
     assert.match(deploy, /DEPLOY_ENABLED == 'true'/);
     assert.match(deploy, /rollback/);
     assert.match(deploy, /health_url/);
+});
+
+test("token charge rejects repeat submits and refunds exactly once", () => {
+    // Load a copy of the module so its database lives in a throwaway data/ folder.
+    const dir = fs.mkdtempSync(path.join(__dirname, ".tmp-"));
+    try {
+        fs.copyFileSync(path.join(root, "customer-database.js"), path.join(dir, "customer-database.js"));
+        const store = require(path.join(dir, "customer-database.js"));
+        const user = store.createAppUser("refundtest", "aa", "bb");
+        const channel = store.createCustomerChannel(user.id, "somechannel");
+        const option = store.createCustomerCommentOption(user.id, "Set", ["hi"]);
+        const setup = store.createCustomerChannelSetup(user.id, "Setup", channel.id, option.id);
+        assert.ok(store.submitSetupWithToken(user.id, setup.id).error, "no tokens yet");
+        store.grantCustomerTokens(user.id, 1);
+        assert.equal(store.submitSetupWithToken(user.id, setup.id).wallet.balance, 0);
+        assert.ok(store.submitSetupWithToken(user.id, setup.id).error, "repeat submit is rejected");
+        assert.equal(store.refundSetupSubmission(user.id, setup.id).balance, 1);
+        assert.equal(store.refundSetupSubmission(user.id, setup.id), null, "second refund is a no-op");
+        assert.equal(store.getCustomerChannelSetups(user.id)[0].request_status, "draft");
+        store.customerDb.close();
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });

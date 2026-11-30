@@ -1318,7 +1318,8 @@ function renderAccountSelect(
                 .filter(
                     slot =>
                         slot.connected &&
-                        slot.enabled
+                        slot.enabled &&
+                        slot.connection_status !== "reconnect_required"
                 )
                 .map(
                     slot =>
@@ -1469,6 +1470,10 @@ function getFilteredAccountSlots() {
                         slot.connected
                             ? "connected"
                             : "not connected",
+
+                        slot.connection_status === "reconnect_required"
+                            ? "reconnect required"
+                            : "",
                         slot.enabled
                             ? "enabled"
                             : "disabled"
@@ -1498,6 +1503,15 @@ function getFilteredAccountSlots() {
                     filter ===
                         "not_connected" &&
                     slot.connected
+                ) {
+                    return false;
+                }
+
+                if (
+                    filter ===
+                        "reconnect_required" &&
+                    slot.connection_status !==
+                        "reconnect_required"
                 ) {
                     return false;
                 }
@@ -1653,7 +1667,17 @@ function renderAccountSlots() {
             .map(
                 slot => {
                     const kickStatus =
-                        slot.connected
+                        slot.connection_status === "reconnect_required"
+                            ? `
+                                <div class="kick-reconnect-required-pill">
+                                    Reconnect required
+                                </div>
+
+                                <div class="kick-connected-text">
+                                    Kick rejected this account's refresh token. Reconnect it before sending comments.
+                                </div>
+                            `
+                            : slot.connected
                             ? `
                                 <div class="kick-connected-pill">
                                     Connected
@@ -1682,7 +1706,7 @@ function renderAccountSlots() {
                                     type="checkbox"
                                     data-slot-id="${slot.id}"
                                     aria-label="Select ${escapeHtml(slot.label)}"
-                                    ${slot.connected ? "" : "disabled"}
+                                    ${slot.connected && slot.connection_status !== "reconnect_required" ? "" : "disabled"}
                                     ${selectedAccountSlotIds.has(Number(slot.id)) ? "checked" : ""}
                                 >
 
@@ -1790,7 +1814,25 @@ function renderAccountSlots() {
                             <div class="readiness-actions">
 
                                 ${
-                                    slot.connected
+                                    slot.connection_status === "reconnect_required"
+                                        ? slot.credentials_ready
+                                            ? `
+                                                <a
+                                                    class="connect-kick-button"
+                                                    href="/auth/kick?slotId=${encodeURIComponent(slot.id)}"
+                                                >
+                                                    Reconnect Kick
+                                                </a>
+                                            `
+                                            : `
+                                                <button
+                                                    class="secondary-button credentials-needed-button"
+                                                    data-slot-id="${slot.id}"
+                                                >
+                                                    Add credentials
+                                                </button>
+                                            `
+                                        : slot.connected
                                         ? `
                                             <button
                                                 class="secondary-button view-slot-button"
@@ -2091,13 +2133,13 @@ function getStreamerReadiness(streamer, automationJob = null, overrides = {}) {
     const activeSlots = accounts
         .filter(account => account.is_active_sender)
         .map(account => accountSlotsCache.find(slot => Number(slot.id) === Number(account.slot_id)))
-        .filter(slot => slot && slot.connected && slot.enabled);
+        .filter(slot => slot && slot.connected && slot.enabled && slot.connection_status !== "reconnect_required");
     const minimumDelay = Number(preset && preset.min_delay);
     const maximumDelay = Number(preset && preset.max_delay);
     const checks = [
         { label: "Streamer selected", passed: Boolean(streamer && streamer.id) },
         { label: "Regular preset with comments", passed: Boolean(preset && Array.isArray(preset.comments) && preset.comments.length > 0) },
-        { label: "Account authenticated", passed: assignedSlots.some(slot => slot.connected && slot.enabled) },
+        { label: "Account authenticated", passed: assignedSlots.some(slot => slot.connected && slot.enabled && slot.connection_status !== "reconnect_required") },
         { label: "Active sender available", passed: activeSlots.length > 0 },
         { label: "Valid comment delay", passed: Boolean(preset && minimumDelay >= 5 && maximumDelay >= minimumDelay) },
         { label: "Offline buffer configured", passed: buffer >= 30 && buffer <= 1800 }
@@ -2121,7 +2163,7 @@ function renderStreamers() {
 
     streamerAccountCount.textContent =
         accountSlotsCache.filter(
-            slot => slot.connected && slot.enabled
+            slot => slot.connected && slot.enabled && slot.connection_status !== "reconnect_required"
         ).length;
 
     streamerLiveCount.textContent =
@@ -2261,14 +2303,14 @@ function renderStreamers() {
                                                 <small>Select monitored accounts and choose one or more active senders.</small>
                                             </div>
                                             <div class="account-manager-heading-actions">
-                                                <button class="text-button select-all-streamer-accounts-button" type="button">${accountSlotsCache.filter(slot => slot.connected && slot.enabled).length > 0 && accountSlotsCache.filter(slot => slot.connected && slot.enabled).every(slot => accounts.some(account => Number(account.slot_id) === Number(slot.id) && account.is_active_sender)) ? "Clear all" : "Select all"}</button>
+                                                <button class="text-button select-all-streamer-accounts-button" type="button">${accountSlotsCache.filter(slot => slot.connected && slot.enabled && slot.connection_status !== "reconnect_required").length > 0 && accountSlotsCache.filter(slot => slot.connected && slot.enabled && slot.connection_status !== "reconnect_required").every(slot => accounts.some(account => Number(account.slot_id) === Number(slot.id) && account.is_active_sender)) ? "Clear all" : "Select all"}</button>
                                                 <span>Active sender</span>
                                             </div>
                                         </div>
 
                                         <div class="account-manager-options">
                                             ${accountSlotsCache
-                                                .filter(slot => slot.connected && slot.enabled)
+                                                .filter(slot => slot.connected && slot.enabled && slot.connection_status !== "reconnect_required")
                                                 .map(slot => {
                                                     const assigned = accounts.some(account => Number(account.slot_id) === Number(slot.id));
                                                     const assignedAccount = accounts.find(account => Number(account.slot_id) === Number(slot.id));
@@ -2312,7 +2354,7 @@ function renderStreamers() {
                                     <input class="streamer-burst-duration" data-streamer-id="${streamer.id}" type="number" min="5" max="300" value="30" aria-label="Burst duration for @${escapeHtml(streamer.slug)}">
                                     <span>sec</span>
                                 </div>
-                                <button class="secondary-button streamer-burst-button" data-streamer-id="${streamer.id}" ${automationJob && automationJob.running && automationJob.streamLive ? "" : "disabled"}>
+                                <button class="secondary-button streamer-burst-button" data-streamer-id="${streamer.id}" ${automationJob && Number(automationJob.manualBurstUntil || 0) > Date.now() ? "disabled" : ""}>
                                     ${automationJob && Number(automationJob.manualBurstUntil || 0) > Date.now() ? "Bursting…" : "Burst now"}
                                 </button>
                             </div>
@@ -2532,7 +2574,7 @@ function renderStreamers() {
                 const activeAccounts = (streamer.assigned_accounts || [])
                     .filter(account => account.is_active_sender)
                     .map(account => accountSlotsCache.find(item => Number(item.id) === Number(account.slot_id)))
-                    .filter(slot => slot && slot.connected && slot.enabled);
+                    .filter(slot => slot && slot.connected && slot.enabled && slot.connection_status !== "reconnect_required");
                 const row = button.closest(".streamer-row");
                 const selectedPresetId = Number(row.querySelector(".streamer-preset-select").value);
                 const selectedBuffer = Number(row.querySelector(".streamer-buffer-input").value);
@@ -2656,7 +2698,7 @@ function renderStreamers() {
                 const job = lastStatus && Array.isArray(lastStatus.automationJobs)
                     ? lastStatus.automationJobs.find(item => Number(item.streamerId) === streamerId)
                     : null;
-                button.disabled = !(job && job.running && job.streamLive);
+                button.disabled = Boolean(job && Number(job.manualBurstUntil || 0) > Date.now());
             }
         });
     });
@@ -3957,7 +3999,7 @@ function renderStatus(status) {
                 const bursting = Boolean(job && Number(job.manualBurstUntil || 0) > Date.now());
                 const wasBursting = burstButton.dataset.wasBursting === "true";
                 burstButton.textContent = bursting ? "Bursting…" : "Burst now";
-                burstButton.disabled = !(job && job.running && job.streamLive) || bursting;
+                burstButton.disabled = bursting;
                 if (burstInput) burstInput.disabled = bursting;
                 if (burstPreset) {
                     burstPreset.disabled = bursting;

@@ -1,6 +1,18 @@
 const axios = require("axios");
 const crypto = require("crypto");
 
+// Errors get logged with console.error(..., error); strip the request body (client secret,
+// refresh token, auth code) and socket internals so they never reach logs.
+axios.interceptors.response.use(undefined, error => {
+    const safeConfig = error.config ? { method: error.config.method, url: error.config.url } : undefined;
+    error.config = safeConfig;
+    delete error.request;
+    if (error.response) {
+        error.response = { status: error.response.status, statusText: error.response.statusText, data: error.response.data };
+    }
+    return Promise.reject(error);
+});
+
 const KICK_OAUTH_BASE = "https://id.kick.com";
 const KICK_API_BASE = "https://api.kick.com";
 

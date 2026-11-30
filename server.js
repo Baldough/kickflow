@@ -41,6 +41,7 @@ const {
     updateAccountSlot,
     updateAccountSlotCredentials,
     deleteAccountSlot,
+    markAccountSlotReconnectRequired,
     getConnectedAccountSlots,
     getAccountByKickUserId,
 
@@ -58,7 +59,7 @@ const {
     getStreamerDistribution
 } = require("./database");
 
-const { createAppUser,getAppUserById,getAppUserByUsername,updateAppUserLogin,getCustomerSubscription,saveCustomerSubscription,getCustomerChannels,createCustomerChannel,deleteCustomerChannel,getCustomerCommentOptions,createCustomerCommentOption,deleteCustomerCommentOption,getCustomerChannelSetups,getCustomerSetupForService,createCustomerChannelSetup,deleteCustomerChannelSetup,getWebSession,saveWebSession,deleteWebSession,clearExpiredWebSessions,getCustomerPreferences,saveCustomerPreferences,getAdminCustomerInputs,adminUpdateCustomerInput,adminDeleteCustomerInput,adminDeleteCustomerAccount,getTokenWallet,getTokenTransactions,grantCustomerTokens,submitSetupWithToken } = require("./customer-database");
+const { createAppUser,getAppUserById,getAppUserByUsername,updateAppUserLogin,getCustomerSubscription,saveCustomerSubscription,getCustomerChannels,createCustomerChannel,deleteCustomerChannel,getCustomerCommentOptions,createCustomerCommentOption,deleteCustomerCommentOption,getCustomerChannelSetups,getCustomerSetupForService,createCustomerChannelSetup,deleteCustomerChannelSetup,getWebSession,saveWebSession,deleteWebSession,clearExpiredWebSessions,getCustomerPreferences,saveCustomerPreferences,getAdminCustomerInputs,adminUpdateCustomerInput,adminDeleteCustomerInput,adminDeleteCustomerAccount,getTokenWallet,getTokenTransactions,grantCustomerTokens,submitSetupWithToken,refundSetupSubmission } = require("./customer-database");
 
 let autoStartStreamerHandler = null;
 
@@ -295,7 +296,6 @@ app.post("/api/customer/login", async (req, res) => {
         if (!user) return res.status(401).json({ success: false, error: "Incorrect username or password." });
         const supplied = customerPasswordHash(String(req.body.password || ""), user.password_salt).hash;
         if (!crypto.timingSafeEqual(Buffer.from(supplied, "hex"), Buffer.from(user.password_hash, "hex"))) return res.status(401).json({ success: false, error: "Incorrect username or password." });
-        authAttempts.delete(req.ip || req.socket.remoteAddress || "unknown");
         await beginAuthenticatedSession(req);
         req.session.customerUserId = user.id;
         updateAppUserLogin(user.id);
@@ -412,7 +412,12 @@ app.post("/api/customer/channel-setups/:id/submit", requireCustomer, async (req,
     const setupId = Number(req.params.id);
     const setup = getCustomerSetupForService(req.customer.id, setupId);
     if (!setup) return res.status(404).json({ success: false, error: "Setup not found." });
-    if (getTokenWallet(req.customer.id).balance < 1) return res.status(402).json({ success: false, error: "You need at least 1 token to run this stream." });
+    const slotIds = getConnectedAccountSlots().filter(slot => slot.enabled && slot.account_id).map(slot => Number(slot.id));
+    if (!slotIds.length) return res.status(409).json({ success: false, error: "The service has no connected sender accounts available yet." });
+
+    // Charge first: the transaction rejects repeat submits before anything below touches the streamer.
+    const result = submitSetupWithToken(req.customer.id, setupId);
+    if (result.error) return res.status(result.error.includes("token") ? 402 : 409).json({ success: false, error: result.error });
 
     try {
         const streamer = ensureMainStreamer(setup.channel_name);
@@ -427,20 +432,17 @@ app.post("/api/customer/channel-setups/:id/submit", requireCustomer, async (req,
             min_delay: 30,
             max_delay: 90
         });
-        const slotIds = getConnectedAccountSlots().filter(slot => slot.enabled && slot.account_id).map(slot => Number(slot.id));
-        if (!slotIds.length) return res.status(409).json({ success: false, error: "The service has no connected sender accounts available yet." });
 
         replaceStreamerAccounts(streamer.id, slotIds, slotIds);
         replaceStreamerComments(streamer.id, setup.comments);
         updateStreamerAutomation(streamer.id, { accountSlotId: slotIds[0], presetId: presetResult.id, autoCommentEnabled: true, offlineBufferSeconds: 180 });
 
-        const result = submitSetupWithToken(req.customer.id, setupId);
-        if (result.error) return res.status(result.error.includes("token") ? 402 : 409).json({ success: false, error: result.error });
         const activation = await invokeAutoStartStreamer(streamer.id, { presetId: presetResult.id, offlineBufferSeconds: 180 });
         res.json({ success: true, ...result, activation: activation.job });
     }
     catch (error) {
-        res.status(500).json({ success: false, error: error.message || "Could not activate the stream service." });
+        refundSetupSubmission(req.customer.id, setupId);
+        res.status(500).json({ success: false, error: `Your token was refunded. ${error.message || "Could not activate the stream service."}` });
     }
 });
 
@@ -504,7 +506,6 @@ app.post("/api/auth/login", async (req, res) => {
         if (!websitePasswordMatches(password)) {
             return res.status(401).json({ success: false, error: "Incorrect website password." });
         }
-        authAttempts.delete(req.ip || req.socket.remoteAddress || "unknown");
         await beginAuthenticatedSession(req);
         res.cookie(WEBSITE_ACCESS_COOKIE, websiteAccessToken(), {
             httpOnly: true,
@@ -779,7 +780,15 @@ function publicAccountSlot(
         connected:
             Boolean(
                 slot.connected
-            )
+            ),
+
+        connection_status:
+            slot.connection_status ||
+            "not_connected",
+
+        connection_status_updated_at:
+            slot.connection_status_updated_at ||
+            null
     };
 }
 
@@ -871,7 +880,18 @@ function pickComment() {
     return message;
 }
 
-async function refreshStoredAccount(
+// Kick refresh tokens are single-use, so concurrent jobs sharing an account must share one refresh.
+const accountRefreshes = new Map();
+
+function refreshStoredAccount(account) {
+    const id = Number(account && account.id);
+    if (!accountRefreshes.has(id)) {
+        accountRefreshes.set(id, refreshStoredAccountNow(getAccountById(id) || account).finally(() => accountRefreshes.delete(id)));
+    }
+    return accountRefreshes.get(id);
+}
+
+async function refreshStoredAccountNow(
     account
 ) {
     if (
@@ -899,8 +919,10 @@ async function refreshStoredAccount(
             slot
         );
 
-    const token =
-        await refreshAccessToken({
+    let token;
+
+    try {
+        token = await refreshAccessToken({
             refreshToken:
                 account.refresh_token,
 
@@ -910,6 +932,21 @@ async function refreshStoredAccount(
             clientSecret:
                 credentials.clientSecret
         });
+    }
+    catch (error) {
+        if (
+            error.response &&
+            error.response.status === 401 &&
+            error.response.data &&
+            error.response.data.error === "invalid_grant"
+        ) {
+            markAccountSlotReconnectRequired(
+                account.id
+            );
+        }
+
+        throw error;
+    }
 
     if (
         !token ||
@@ -945,6 +982,70 @@ async function ensureFreshAccount(account) {
     }
 
     return account;
+}
+
+let accountTokenRefreshInProgress =
+    false;
+
+async function refreshAccountsBeforeExpiry() {
+    if (accountTokenRefreshInProgress) {
+        return;
+    }
+
+    accountTokenRefreshInProgress =
+        true;
+
+    try {
+        const refreshBy =
+            Date.now() +
+            10 * 60 * 1000;
+
+        const slots =
+            getConnectedAccountSlots();
+
+        for (const slot of slots) {
+            const account =
+                getAccountById(
+                    Number(slot.account_id)
+                );
+
+            if (!account) {
+                continue;
+            }
+
+            const expiresAt =
+                Number(
+                    account.expires_at ||
+                    0
+                );
+
+            if (
+                expiresAt <= 0 ||
+                expiresAt > refreshBy
+            ) {
+                continue;
+            }
+
+            try {
+                await refreshStoredAccount(
+                    account
+                );
+            }
+            catch (error) {
+                console.error(
+                    `[Account ${slot.label}] Token refresh failed:`,
+                    error.response &&
+                    error.response.data
+                        ? error.response.data
+                        : error.message
+                );
+            }
+        }
+    }
+    finally {
+        accountTokenRefreshInProgress =
+            false;
+    }
 }
 
 async function sendWithRefreshRetry(
@@ -1586,6 +1687,10 @@ async function runStreamerAutomationJobOnce(job) {
     job.timer = null;
     job.nextSendAt = null;
     if (!job.running || !job.armed || !streamerAutomationJobs.has(job.streamerId)) return;
+    if (job.manualBurstOnly && Number(job.manualBurstUntil || 0) <= Date.now()) {
+        stopStreamerAutomationJob(job.streamerId, "On-demand burst finished.");
+        return;
+    }
     clearExpiredManualBurst(job);
 
     const accountId = job.accountIds[job.accountIndex % job.accountIds.length];
@@ -1670,6 +1775,7 @@ async function runStreamerAutomationJobOnce(job) {
 
 async function checkAllStreamerAutomationJobs() {
     for (const job of streamerAutomationJobs.values()) {
+        if (job.manualBurstOnly || Number(job.manualBurstUntil || 0) > Date.now()) continue;
         if (!job.armed || job.liveMonitorBusy || job.accountIds.length === 0) continue;
         job.liveMonitorBusy = true;
         try {
@@ -2720,26 +2826,15 @@ app.post("/api/streamers/:id/auto-stop", (req, res) => {
     res.json({ success: true, jobs: getPublicStreamerAutomationJobs() });
 });
 
-app.post("/api/streamers/:id/burst", (req, res) => {
+app.post("/api/streamers/:id/burst", async (req, res) => {
     try {
         const streamerId = Number(req.params.id);
         const durationSeconds = Math.floor(Number(req.body.durationSeconds));
         const presetId = Number(req.body.presetId);
-        const job = streamerAutomationJobs.get(streamerId);
+        const streamer = getStreamerById(streamerId);
         const burstPreset = getPresetById(presetId);
 
-        if (!job || !job.armed) {
-            return res.status(409).json({
-                success: false,
-                error: "Enable auto-detect for this streamer before starting a burst."
-            });
-        }
-        if (!job.running || job.streamLive !== true) {
-            return res.status(409).json({
-                success: false,
-                error: "The streamer must be live before starting an on-demand burst."
-            });
-        }
+        if (!streamer) return res.status(404).json({ success: false, error: "Streamer not found." });
         if (!Number.isInteger(durationSeconds) || durationSeconds < 5 || durationSeconds > 300) {
             return res.status(400).json({
                 success: false,
@@ -2752,6 +2847,88 @@ app.post("/api/streamers/:id/burst", (req, res) => {
                 error: "Choose a burst preset containing at least one comment."
             });
         }
+
+        let job = streamerAutomationJobs.get(streamerId);
+        if (!job) {
+            const assignedSlots = (streamer.assigned_accounts || [])
+                .filter(item => item.is_active_sender && item.account_id && item.enabled);
+            const availableSlots = assignedSlots.length > 0
+                ? assignedSlots
+                : getConnectedAccountSlots().filter(slot => slot.enabled && slot.account_id);
+            if (availableSlots.length === 0) {
+                return res.status(409).json({
+                    success: false,
+                    error: "Connect at least one sender account before starting a burst."
+                });
+            }
+
+            const freshAccounts = [];
+            for (const slot of availableSlots) {
+                freshAccounts.push(await ensureFreshAccount(getAccountById(Number(slot.account_id))));
+            }
+            const channel = await getChannelBySlug(freshAccounts[0].access_token, streamer.slug);
+            if (!channel) return res.status(404).json({ success: false, error: "Kick channel was not found." });
+
+            job = {
+                streamerId,
+                presetId: Number(burstPreset.id),
+                channelSlug: channel.slug || streamer.slug,
+                broadcasterUserId: channel.broadcaster_user_id,
+                accountIds: freshAccounts.map(account => Number(account.id)),
+                allAccountIds: freshAccounts.map(account => Number(account.id)),
+                accountIndex: Math.floor(Math.random() * freshAccounts.length),
+                comments: [...burstPreset.comments],
+                presetName: burstPreset.name,
+                mode: "random",
+                distributionMode: "burst",
+                burstSize: Math.max(1, Math.min(10, Number(burstPreset.burst_size) || 3)),
+                burstGapSeconds: Math.max(3, Math.min(30, Number(burstPreset.burst_gap_seconds) || 3)),
+                burstRemaining: Math.max(1, Math.min(10, Number(burstPreset.burst_size) || 3)),
+                avoidRepeats: false,
+                sequentialIndex: 0,
+                accountSequentialIndexes: {},
+                lastMessage: "",
+                minDelay: 5,
+                maxDelay: 5,
+                offlineBufferSeconds: 0,
+                offlineSince: null,
+                hasDetectedLive: false,
+                running: true,
+                armed: true,
+                streamLive: null,
+                liveState: "burst",
+                liveMonitorBusy: false,
+                timer: null,
+                nextSendAt: null,
+                sent: 0,
+                errors: 0,
+                lastSentAt: null,
+                lastError: null,
+                manualBurstOnly: true,
+                manualBurstUntil: null,
+                manualBurstComments: null,
+                manualBurstPresetId: null,
+                manualBurstPresetName: null,
+                manualBurstSize: null,
+                manualBurstGapSeconds: null,
+                runId: null
+            };
+            job.runId = createRun({
+                streamerId,
+                accountId: freshAccounts.length === 1 ? freshAccounts[0].id : null,
+                accountName: freshAccounts.length === 1 ? freshAccounts[0].name : `${freshAccounts.length} burst senders`,
+                accountLabel: "On-demand burst",
+                channel: job.channelSlug,
+                mode: "random/burst",
+                minDelay: job.burstGapSeconds,
+                maxDelay: job.burstGapSeconds,
+                commentCount: burstPreset.comments.length
+            });
+            streamerAutomationJobs.set(streamerId, job);
+        }
+
+        job.running = true;
+        job.armed = true;
 
         if (job.timer) clearTimeout(job.timer);
         job.timer = null;
@@ -4455,9 +4632,19 @@ setInterval(
     30000
 ).unref();
 
+setInterval(
+    refreshAccountsBeforeExpiry,
+    5 * 60 * 1000
+).unref();
+
 setTimeout(
     reconcileSavedAutoDetect,
     2000
+).unref();
+
+setTimeout(
+    refreshAccountsBeforeExpiry,
+    5000
 ).unref();
 
 app.listen(PORT, () => {
