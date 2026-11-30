@@ -31,7 +31,7 @@ form.addEventListener("submit", async event => {
         if (!response.ok || !result.success) throw new Error(result.error || "Unable to continue.");
         location.replace("/customer");
     } catch (error) {
-        message.textContent = error.message; message.classList.remove("hidden"); password.value = ""; password.focus(); submit.disabled = false; renderMode();
+        renderMode(); message.textContent = error.message; message.classList.remove("hidden"); password.value = ""; password.focus(); submit.disabled = false;
     }
 });
 fetch("/api/customer/session", { cache: "no-store" }).then(r => r.json()).then(r => { if (r.authenticated) location.replace("/customer"); }).catch(() => {});
