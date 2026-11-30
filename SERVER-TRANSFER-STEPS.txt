@@ -1,0 +1,231 @@
+KICKFLOW SERVER TRANSFER GUIDE (WINDOWS TO WINDOWS)
+==================================================
+
+IMPORTANT
+---------
+Do not run KickFlow on the old and new computers at the same time. Both
+servers could activate the same streamer automation and send duplicate
+comments.
+
+
+1. INSTALL SOFTWARE ON THE NEW PC
+---------------------------------
+Install:
+
+- Node.js LTS: https://nodejs.org/
+- Git for Windows: https://git-scm.com/download/win
+- Cloudflare Tunnel: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/
+
+Open PowerShell and confirm installation:
+
+node --version
+npm --version
+git --version
+cloudflared --version
+
+
+2. CLONE THE KICKFLOW PROJECT
+-----------------------------
+Open PowerShell on the new PC and run:
+
+cd C:\
+New-Item -ItemType Directory -Path C:\Apps -Force
+cd C:\Apps
+git clone https://github.com/Baldough/kickflow.git
+cd kickflow
+npm install
+
+Run the project checks:
+
+npm run check
+npm test
+
+All tests should pass.
+
+
+3. STOP KICKFLOW ON THE OLD PC
+------------------------------
+Open PowerShell as Administrator on the old PC and run:
+
+$listener = Get-NetTCPConnection -State Listen -LocalPort 3000 -ErrorAction SilentlyContinue
+if ($listener) {
+    Stop-Process -Id $listener.OwningProcess -Force
+}
+
+Stop Cloudflare Tunnel:
+
+Get-Process cloudflared -ErrorAction SilentlyContinue | Stop-Process -Force
+
+Confirm that the old server stopped:
+
+Get-NetTCPConnection -State Listen -LocalPort 3000 -ErrorAction SilentlyContinue
+
+The command should return nothing.
+
+
+4. COPY THE PRIVATE SERVER FILES
+--------------------------------
+Copy these items from the old PC to a USB drive or another secure private
+location:
+
+C:\Users\arjay\kick-comment-manager\.env
+C:\Users\arjay\kick-comment-manager\data\
+
+The data directory should contain at least:
+
+accounts.db
+customers.db
+
+Also copy SQLite companion files if they are present:
+
+accounts.db-wal
+accounts.db-shm
+customers.db-wal
+customers.db-shm
+
+Copy the complete data directory so nothing is missed.
+
+WARNING: Never upload .env or the data directory to GitHub. These files can
+contain private credentials, customer accounts, tokens, sessions, and service
+data.
+
+
+5. RESTORE THE PRIVATE FILES ON THE NEW PC
+-------------------------------------------
+Copy .env into:
+
+C:\Apps\kickflow\.env
+
+Copy the complete data folder into:
+
+C:\Apps\kickflow\data\
+
+The important paths should now be:
+
+C:\Apps\kickflow\.env
+C:\Apps\kickflow\data\accounts.db
+C:\Apps\kickflow\data\customers.db
+
+
+6. TEST THE SERVER LOCALLY
+---------------------------
+Open PowerShell on the new PC:
+
+cd C:\Apps\kickflow
+npm start
+
+Leave that window open. Open a second PowerShell window and run:
+
+Invoke-RestMethod http://127.0.0.1:3000/healthz
+
+The response should contain:
+
+status   : ok
+database : ok
+
+Open this page in the new PC's browser:
+
+http://localhost:3000/admin/login
+
+Verify the following:
+
+- Admin login works.
+- Customer login works.
+- Connected accounts are present.
+- Customers and token balances are present.
+- Streamers and presets are present.
+
+Do not reconnect Kick accounts unless they actually appear disconnected. The
+copied database contains the existing account credentials.
+
+
+7. TRANSFER THE CLOUDFLARE TUNNEL
+----------------------------------
+Open the Cloudflare Zero Trust dashboard:
+
+1. Go to Networks > Connectors > Cloudflare Tunnels.
+2. Select the tunnel used by kickflow.lenaide.com.
+3. Select Configure.
+4. Select Windows.
+5. Copy the generated installation command.
+6. Run the command in PowerShell as Administrator on the new PC.
+
+The command normally resembles:
+
+cloudflared.exe service install YOUR_TUNNEL_TOKEN
+
+Do not share or publish the tunnel token.
+
+Confirm that the tunnel public hostname is:
+
+kickflow.lenaide.com
+
+Confirm that its service URL is:
+
+http://localhost:3000
+
+The existing Kick OAuth callback should remain:
+
+https://kickflow.lenaide.com/auth/kick/callback
+
+
+8. CONFIGURE KICKFLOW TO START WITH WINDOWS
+--------------------------------------------
+Create this file on the new PC:
+
+C:\Apps\kickflow\start-kickflow.ps1
+
+Put these commands inside it:
+
+Set-Location -LiteralPath "C:\Apps\kickflow"
+& "C:\Program Files\nodejs\node.exe" server.js
+
+Create a Windows Scheduled Task:
+
+1. Open Task Scheduler.
+2. Select Create Task.
+3. Name it: KickFlow Server
+4. Enable: Run whether user is logged on or not.
+5. Enable: Run with highest privileges.
+6. Under Triggers, add: At startup.
+7. Under Actions, select: Start a program.
+8. Program/script: powershell.exe
+9. Arguments:
+
+-NoProfile -ExecutionPolicy Bypass -File "C:\Apps\kickflow\start-kickflow.ps1"
+
+10. Save the task.
+
+Cloudflare Tunnel should run as a Windows service after it is installed.
+
+
+9. COMPLETE THE CUTOVER
+------------------------
+Complete these steps in order:
+
+1. Confirm the old KickFlow server is stopped.
+2. Confirm Cloudflare Tunnel is stopped on the old PC.
+3. Start KickFlow on the new PC.
+4. Start or confirm the Cloudflare Tunnel service on the new PC.
+5. Open https://kickflow.lenaide.com/healthz
+6. Confirm status is ok and database is ok.
+7. Test the admin login.
+8. Test a customer login.
+9. Verify accounts, customers, tokens, presets, and streamers.
+10. Confirm streamer status updates correctly.
+11. Confirm only the new PC is running KickFlow.
+
+
+10. KEEP A TEMPORARY BACKUP
+----------------------------
+Do not delete the old project immediately. Keep the old PC powered off, or
+keep its KickFlow server and Cloudflare Tunnel disabled, for several days.
+
+Maintain a secure backup of:
+
+.env
+data\accounts.db
+data\customers.db
+
+Never operate the old and new KickFlow servers simultaneously.
+

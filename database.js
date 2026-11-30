@@ -478,6 +478,30 @@ if (
     `);
 }
 
+if (
+    !hasColumn(
+        "account_slots",
+        "connection_status"
+    )
+) {
+    db.exec(`
+        ALTER TABLE account_slots
+        ADD COLUMN connection_status TEXT NOT NULL DEFAULT 'connected'
+    `);
+}
+
+if (
+    !hasColumn(
+        "account_slots",
+        "connection_status_updated_at"
+    )
+) {
+    db.exec(`
+        ALTER TABLE account_slots
+        ADD COLUMN connection_status_updated_at INTEGER
+    `);
+}
+
 db.exec(`
     CREATE INDEX IF NOT EXISTS idx_comment_runs_started
     ON comment_runs(started_at DESC);
@@ -1603,6 +1627,8 @@ function getAccountSlots() {
             s.client_secret_encrypted,
             s.redirect_uri,
             s.credential_updated_at,
+            s.connection_status,
+            s.connection_status_updated_at,
             s.created_at,
             s.updated_at,
 
@@ -1647,7 +1673,15 @@ function getAccountSlots() {
                 Boolean(
                     row.account_id &&
                     row.kick_user_id
-                )
+                ),
+
+            connection_status:
+                !row.account_id ||
+                !row.kick_user_id
+                    ? "not_connected"
+                    : row.connection_status === "reconnect_required"
+                        ? "reconnect_required"
+                        : "connected"
         })
     );
 }
@@ -1686,7 +1720,15 @@ function getAccountSlotById(
             Boolean(
                 row.account_id &&
                 row.kick_user_id
-            )
+            ),
+
+        connection_status:
+            !row.account_id ||
+            !row.kick_user_id
+                ? "not_connected"
+                : row.connection_status === "reconnect_required"
+                    ? "reconnect_required"
+                    : "connected"
     };
 }
 
@@ -1723,13 +1765,15 @@ function createAccountSlot({
                 client_id_encrypted,
                 client_secret_encrypted,
                 redirect_uri,
-                credential_updated_at,
-                created_at,
-                updated_at
+            credential_updated_at,
+            connection_status,
+            connection_status_updated_at,
+            created_at,
+            updated_at
             )
             VALUES (
                 ?, NULL, 1, 'Default',
-                ?, ?, ?, ?, ?, ?
+                ?, ?, ?, ?, 'not_connected', ?, ?, ?
             )
         `).run(
             label,
@@ -1754,10 +1798,13 @@ function connectAccountSlot(
         UPDATE account_slots
         SET
             account_id = ?,
+            connection_status = 'connected',
+            connection_status_updated_at = ?,
             updated_at = ?
         WHERE id = ?
     `).run(
         accountId,
+        Date.now(),
         Date.now(),
         slotId
     );
@@ -1810,15 +1857,26 @@ function relinkAccountSlot(slotId, accountId) {
                 .run(targetSlotId, previousSlot.id);
             db.prepare(`UPDATE streamers SET account_slot_id = ?, updated_at = ? WHERE account_slot_id = ?`)
                 .run(targetSlotId, Date.now(), previousSlot.id);
-            db.prepare(`UPDATE account_slots SET account_id = NULL, updated_at = ? WHERE id = ?`)
-                .run(Date.now(), previousSlot.id);
+            db.prepare(`
+                UPDATE account_slots
+                SET
+                    account_id = NULL,
+                    connection_status = 'not_connected',
+                    connection_status_updated_at = ?,
+                    updated_at = ?
+                WHERE id = ?
+            `).run(Date.now(), Date.now(), previousSlot.id);
         }
 
         db.prepare(`
             UPDATE account_slots
-            SET account_id = ?, updated_at = ?
+            SET
+                account_id = ?,
+                connection_status = 'connected',
+                connection_status_updated_at = ?,
+                updated_at = ?
             WHERE id = ?
-        `).run(targetAccountId, Date.now(), targetSlotId);
+        `).run(targetAccountId, Date.now(), Date.now(), targetSlotId);
 
         return previousSlot || null;
     })();
@@ -1931,12 +1989,30 @@ function deleteAccountSlot(
     })();
 }
 
+function markAccountSlotReconnectRequired(
+    accountId
+) {
+    return db.prepare(`
+        UPDATE account_slots
+        SET
+            connection_status = 'reconnect_required',
+            connection_status_updated_at = ?,
+            updated_at = ?
+        WHERE account_id = ?
+    `).run(
+        Date.now(),
+        Date.now(),
+        accountId
+    );
+}
+
 function getConnectedAccountSlots() {
     return getAccountSlots()
         .filter(
             slot =>
                 slot.connected &&
-                slot.enabled
+                slot.enabled &&
+                slot.connection_status !== "reconnect_required"
         );
 }
 
@@ -2658,6 +2734,7 @@ module.exports = {
     updateAccountSlot,
     updateAccountSlotCredentials,
     deleteAccountSlot,
+    markAccountSlotReconnectRequired,
     getConnectedAccountSlots,
     getAccountByKickUserId,
 
